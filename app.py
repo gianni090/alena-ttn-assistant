@@ -11,15 +11,33 @@ from access import is_configured, verify_password, access_version
 from ai import PROVIDERS, extract, check_connection
 from benchmark import run_benchmark, CASES
 from ttn import generate, inspect_template, validate, format_field_value
-from catalog import collect, from_zip, from_manifest, verify_manifest_upload, search, content_text, auto_choice, route_query, Hit, SearchIndex, interpret, is_simulated_workbook
-from search_benchmark import run_search_benchmark, metrics as search_metrics
-from demo_catalog import demo_entries, demo_workbook, demo_zip
-from large_catalog import large_entries, large_groups, large_part_zip, root_folder, N_FILES, N_FOLDERS, FILES_PER_FOLDER
-from scale_benchmark import run_scale_benchmark, scale_metrics
-from stress_benchmark import run_stress_benchmark, metrics as stress_metrics, summary as stress_summary
-from preview import render_preview, MAX_PAGES
-
+# Streamlit can retain imported modules from the previous GitHub release.
+# Verify the catalog API before importing its names and dependent benchmarks.
 st.set_page_config(page_title="ТТН | Алёна", page_icon="📄", layout="wide")
+try:
+    from catalog_runtime import RELEASE, ensure_catalog_current
+    refreshed_catalog = ensure_catalog_current()
+    from catalog import collect, from_zip, from_manifest, verify_manifest_upload, search, content_text, auto_choice, route_query, Hit, SearchIndex, interpret, is_simulated_workbook
+    from search_benchmark import run_search_benchmark, metrics as search_metrics
+    from demo_catalog import demo_entries, demo_workbook, demo_zip
+    from large_catalog import large_entries, large_groups, large_part_zip, root_folder, N_FILES, N_FOLDERS, FILES_PER_FOLDER
+    from scale_benchmark import run_scale_benchmark, scale_metrics
+    from stress_benchmark import run_stress_benchmark, metrics as stress_metrics, summary as stress_summary
+    from preview import render_preview, MAX_PAGES
+except ImportError:
+    import logging
+    logging.exception("TTN catalog startup failed")
+    st.error("Обновление приложения ещё не завершено. Обновите страницу через минуту. Если сообщение остаётся, администратору нужно перезапустить приложение: Manage app → ⋮ → Reboot app.")
+    st.stop()
+
+# Old class instances and indexes are incompatible with refreshed modules.
+# Preserve authentication and user settings, but rebuild catalog state.
+if refreshed_catalog or st.session_state.get("catalog_runtime_release") != RELEASE:
+    for key in ("zip_catalog", "manifest_catalog", "content_index", "compiled_search",
+                "active_catalog_id", "workbook_preview", "active_preparation", "generated"):
+        st.session_state.pop(key, None)
+    st.session_state["catalog_runtime_release"] = RELEASE
+
 st.markdown("""
 <style>
 .block-container {max-width: 1180px; padding-top: 1.4rem; padding-bottom: 3rem;}
@@ -67,7 +85,7 @@ access_id = access_version(access_password)
 if st.session_state.get("access_verified") != access_id:
     with st.container(border=True, key="login_card"):
         st.title("Рабочий помощник Алёны")
-        st.caption("Вход в рабочее пространство подготовки ТТН · каталог 0.13")
+        st.caption("Вход в рабочее пространство подготовки ТТН · каталог 0.13.1")
         with st.form("login", clear_on_submit=True, border=False):
             entered = st.text_input("Пароль доступа", type="password")
             submit = st.form_submit_button("Войти", type="primary", use_container_width=True)
@@ -82,7 +100,7 @@ if st.session_state.get("access_verified") != access_id:
 
 with st.sidebar:
     st.markdown("## ТТН-помощник")
-    st.caption("Рабочий каталог Алёны · 0.13")
+    st.caption("Рабочий каталог Алёны · 0.13.1")
     st.divider()
     st.header("Настройки ИИ")
     provider = st.selectbox("Режим", ["Без ИИ"] + list(PROVIDERS))
@@ -690,7 +708,7 @@ if errors:
 else:
     st.success("Все отмеченные поля заполнены или подтверждены.")
 st.caption("Неотмеченные ячейки, включая намеренно пустые данные водителя, не изменяются. В пилоте скачивание формирует .xlsx.")
-fingerprint = hashlib.sha256(json.dumps(["0.13", prefix, values, sorted(keep)], ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+fingerprint = hashlib.sha256(json.dumps(["0.13.1", prefix, values, sorted(keep)], ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 confirmed = st.checkbox("Проверила маршрут, реквизиты, новые значения и исходные поля, оставленные без изменений.",
                         key=f"confirmed_{prefix}_{fingerprint}")
 if st.button("Сформировать ТТН", type="primary", disabled=bool(errors) or not confirmed, use_container_width=True):

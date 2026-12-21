@@ -13,6 +13,8 @@ import zipfile
 import xlrd
 from openpyxl import load_workbook
 
+CATALOG_API_VERSION = "0.13.1"
+
 MAX_FILES = 10_000
 MAX_FILE_BYTES = 16 * 1024 * 1024
 MAX_TOTAL_BYTES = 128 * 1024 * 1024
