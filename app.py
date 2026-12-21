@@ -10,7 +10,9 @@ import streamlit as st
 from access import is_configured, verify_password, access_version
 from ai import PROVIDERS, extract
 from benchmark import run_benchmark, CASES
-from ttn import generate, inspect_template, rank_templates, validate
+from ttn import generate, inspect_template, validate
+from catalog import collect, from_zip, search, content_text, Hit
+from demo_catalog import demo_entries, demo_workbook, demo_zip
 
 st.set_page_config(page_title="ТТН | Алёна", page_icon="📄", layout="wide")
 st.markdown("""
@@ -42,7 +44,7 @@ if not is_configured(access_password):
 access_id = access_version(access_password)
 if st.session_state.get("access_verified") != access_id:
     st.title("Рабочий помощник Алёны")
-    st.caption("Вход в рабочее пространство подготовки ТТН")
+    st.caption("Вход в рабочее пространство подготовки ТТН · каталог 0.2")
     with st.form("login", clear_on_submit=True):
         entered = st.text_input("Пароль доступа", type="password")
         submit = st.form_submit_button("Войти", type="primary")
@@ -77,10 +79,10 @@ with st.sidebar:
         st.caption("Поиск, заполнение и скачивание работают без API-ключа.")
     st.divider()
     st.caption("Рабочие шаблоны загружаются в текущий сеанс; приложение не сохраняет их в GitHub.")
-    st.caption("Пилотная версия · ТТН СП-31")
+    st.caption("Пилотная версия 0.2 · Каталог ТТН")
 
 st.title("Подготовка ТТН")
-st.caption("Выберите шаблон, перенесите данные из заявки и проверьте готовую копию.")
+st.caption("Найдите шаблон во всей папке по сообщению менеджера, заполните нужные поля и скачайте копию.")
 
 with st.expander("Проверка качества ИИ на учебных примерах"):
     st.caption("Три сценария на полностью вымышленных данных: полная заявка, пропущенные реквизиты и противоречия. Не отправляет рабочие Excel или введённые данные.")
@@ -107,42 +109,140 @@ with st.expander("Проверка качества ИИ на учебных п�
             st.dataframe(rows, hide_index=True, use_container_width=True)
         st.caption("Выбирайте модели без ложных реквизитов; сравнивайте точность и время только при завершённых тестах.")
 
-st.subheader("1. Подберите шаблон")
-uploads = st.file_uploader("Загрузите Excel из рабочей папки", type=["xls","xlsx"],
-                           accept_multiple_files=True,
-                           help="Можно выделить несколько файлов. Приложение ищет среди них по названию и содержимому.")
-if not uploads:
-    st.info("Добавьте один или несколько доверенных ранее заполненных бланков ТТН. Например, варианты «ПРОВОЗ» и «декл СВС».")
+st.subheader("1. Найдите шаблон во всей папке")
+source = st.radio("Источник шаблонов", ["Учебная папка (224 Excel)", "Рабочая папка целиком", "ZIP с вложенными папками", "Отдельные Excel"], horizontal=True)
+entries = []
+issues = []
+if source == "Учебная папка (224 Excel)":
+    entries = demo_entries()
+    st.info("Учебная симуляция: 224 вымышленных бланка, в том числе 12 в папке «Деметра Трейдинг». Реальных реквизитов нет. Файлы не предназначены для перевозки.")
+    with st.expander("Посмотреть и скачать учебную папку"):
+        st.caption("Здесь можно проверить загрузку той же структуры с компьютера. Распакуйте ZIP и выберите общую папку целиком.")
+        if st.button("Подготовить ZIP с 224 учебными Excel"):
+            with st.spinner("Создаём учебные файлы…"):
+                st.session_state["demo_zip"] = demo_zip()
+        if "demo_zip" in st.session_state:
+            st.download_button("Скачать учебную папку (.zip)", st.session_state["demo_zip"], file_name="УЧЕБНАЯ_папка_ТТН.zip", mime="application/zip")
+elif source == "Рабочая папка целиком":
+    st.caption("Выберите корневую папку «Общие ТТН», а не конкретный файл. Excel из вложенных папок попадут в каталог автоматически. Путь сохраняется относительно выбранной папки. Excel загружаются на сервер приложения для текущего сеанса, не в GitHub.")
+    uploads = st.file_uploader("Выберите папку с ТТН", type=["xls", "xlsx"], accept_multiple_files="directory", key="folder_upload")
+    if uploads:
+        try:
+            entries, issues = collect((f.name, f.getvalue()) for f in uploads)
+            if entries and all('/' not in e.path for e in entries):
+                st.warning("Браузер не передал вложенные пути. Для поиска по папкам загрузите ZIP целой структуры.")
+        except Exception as exc:
+            st.error(str(exc)); st.stop()
+elif source == "ZIP с вложенными папками":
+    st.caption("Создайте ZIP общей папки. Приложение прочитает Excel и их относительные пути, не распаковывая архив на диск.")
+    archive = st.file_uploader("Загрузите ZIP папки", type=["zip"], max_upload_size=128, key="folder_zip")
+    if archive:
+        try:
+            raw = archive.getvalue()
+            digest = hashlib.sha256(raw).hexdigest()
+            stored = st.session_state.get("zip_catalog")
+            if not stored or stored[0] != digest:
+                entries, issues = from_zip(raw)
+                st.session_state["zip_catalog"] = (digest, entries, issues)
+            else:
+                _, entries, issues = stored
+        except Exception as exc:
+            st.error(f"Не удалось прочитать ZIP: {exc}"); st.stop()
+else:
+    uploads = st.file_uploader("Загрузите Excel из рабочей папки", type=["xls", "xlsx"], accept_multiple_files=True, key="single_uploads")
+    if uploads:
+        try:
+            entries, issues = collect((f.name, f.getvalue()) for f in uploads)
+        except Exception as exc:
+            st.error(str(exc)); st.stop()
+for issue in issues[:8]:
+    st.warning(issue)
+if not entries:
+    st.info("Выберите учебный каталог или загрузите целую рабочую папку.")
     st.stop()
 
-templates = []
-for upload in uploads:
-    try:
-        templates.append(inspect_template(upload.name, upload.getvalue()))
-    except Exception as e:
-        st.warning(f"Не удалось прочитать {upload.name}: {e}")
-if not templates:
-    st.error("Нет читаемых шаблонов.")
+catalog_id = hashlib.sha256((source+"|"+"|".join(e.id for e in entries)).encode()).hexdigest()[:16]
+if st.session_state.get("active_catalog_id") != catalog_id:
+    st.session_state["active_catalog_id"] = catalog_id
+    st.session_state.pop("content_index", None)
+folders = len({e.folder for e in entries})
+col_a, col_b = st.columns(2)
+col_a.metric("Excel в каталоге", len(entries))
+col_b.metric("Папок с Excel", folders)
+if source != "Учебная папка (224 Excel)":
+    st.caption("Каталог существует только в текущем сеансе. После закрытия сайта или изменения файлов выберите папку заново. Поиск бесплатный; AI API не вызывается.")
+    with st.expander("Дополнительно: поиск по содержимому Excel"):
+        st.caption("По умолчанию поиск быстрый: название и путь. Если реквизиты есть только внутри файла, можно прочитать текст ячеек всей папки один раз за сеанс (до 5 листов и 220 строк на лист).")
+        if st.button("Индексировать текст Excel"):
+            index, failed = {}, []
+            progress = st.progress(0, text="Читаем файлы…")
+            for i, e in enumerate(entries):
+                try:
+                    index[e.id] = content_text(e)
+                except Exception:
+                    failed.append(e.path)
+                progress.progress((i+1)/len(entries), text=f"Прочитано {i+1} из {len(entries)}")
+            st.session_state["content_index"] = (catalog_id,index,failed)
+            progress.empty()
+        saved = st.session_state.get("content_index")
+        if saved and saved[0] == catalog_id:
+            st.success(f"Текст проиндексирован: {len(saved[1])} из {len(entries)} Excel.")
+            if saved[2]:
+                st.warning(f"Не прочитано: {len(saved[2])}. Поиск по пути для этих документов доступен.")
+saved = st.session_state.get("content_index")
+contents = saved[1] if saved and saved[0] == catalog_id else None
+query = st.text_input("Сообщение менеджера или ключевые слова", placeholder="Алён, сделай ТТН на РКХП", key=f"search_{catalog_id}")
+include_old = st.checkbox("Включить архив и старые формы", value=False, key=f"old_{catalog_id}")
+browse = st.checkbox("Показать весь каталог без поиска", value=False, key=f"all_{catalog_id}")
+if browse or (len(entries) == 1 and not query):
+    hits = [Hit(e,(),(),0) for e in entries if include_old or not e.archived]
+    hits.sort(key=lambda h: h.entry.path.casefold())
+else:
+    hits = search(entries, query, contents=contents, include_archived=include_old)
+if not hits:
+    if query.strip():
+        st.warning("Подходящих шаблонов не найдено. Проверьте получателя, маршрут, тип или включите поиск по содержимому. При противоречии уточните задание; чужие маршруты не подставляются.")
+    else:
+        st.info("Введите запрос менеджера. Например: «Алён, сделай ТТН на РКХП» или «НУФ Миллерово декл СВС».")
     st.stop()
 
-query = st.text_input("Найти по получателю, маршруту или типу", placeholder="Например: РКХП, Деметра, ПРОВОЗ")
-ranked = rank_templates(templates, query)
-display_names = [f"{t.name} · {t.variant} · {len(t.fields)} полей" for t,_ in ranked]
-selected = st.selectbox("Выберите нужный документ", range(len(ranked)),
-                        format_func=lambda i: display_names[i],
-                        key=f"pick_{hashlib.sha256(query.encode()).hexdigest()[:8]}_{'_'.join(t.id for t,_ in ranked)}")
-template, score = ranked[selected]
-if query and ranked[0][1] == 0:
-    st.warning("Совпадений по запросу нет. Проверьте шаблон вручную.")
-elif query and len(ranked)>1 and ranked[0][1] == ranked[1][1]:
-    st.info("Есть несколько одинаково подходящих документов. Выберите нужный вручную.")
+if not browse and query.strip():
+    st.success(f"Найдено подходящих документов: {len(hits)} из {len(entries)}")
+    if any(h.route_rule for h in hits):
+        st.caption("Применено подтверждённое Алёной соответствие: РКХП → Деметра Трейдинг. Выберите актуальный бланк нужного маршрута.")
+    if len(hits)>1 and hits[0].score==hits[1].score and len(hits[0].matched)==len(hits[1].matched):
+        st.info("Несколько бланков одинаково подходят по запросу. Не выбираем другой маршрут автоматически; подтвердите предложенный файл.")
+else:
+    st.caption(f"Доступно для выбора: {len(hits)} Excel.")
+with st.expander("Результаты поиска и расположение", expanded=True):
+    shown = hits[:40]
+    st.dataframe([{"Файл":h.entry.name,"Папка":h.entry.folder,"Совпало":", ".join(h.matched) or "—","Не найдено":", ".join(h.missing) or "—"} for h in shown], hide_index=True, use_container_width=True)
+    if len(hits)>40:
+        st.caption(f"Первые 40 из {len(hits)}. Все результаты доступны в списке ниже; сузьте запрос при необходимости.")
+selection_key = hashlib.sha256(json.dumps([catalog_id,query,include_old,browse,[h.entry.id for h in hits]],ensure_ascii=False).encode()).hexdigest()[:16]
+selected = st.selectbox("Выберите найденный документ", range(len(hits)), format_func=lambda i: f"{hits[i].entry.name} — {hits[i].entry.folder}", key=f"pick_{selection_key}")
+hit = hits[selected]
+entry = hit.entry
+if hit.missing and not browse:
+    st.warning("Не все слова найдены: " + ", ".join(hit.missing) + ". Проверьте, что это действительно нужный шаблон.")
+if entry.archived:
+    st.warning("Внимание: выбран файл из архива или папки старых форм.")
+is_demo = entry.data is None or 'учебная папка' in entry.path.casefold() or 'учебный' in entry.name.casefold()
+try:
+    data = entry.data if entry.data is not None else demo_workbook(entry)
+    template = inspect_template(entry.name,data)
+except Exception as exc:
+    st.error(f"Не удалось прочитать выбранный Excel: {exc}"); st.stop()
+st.caption("Путь: " + entry.path)
+if is_demo:
+    st.warning("Учебный режим. Не используйте скачанную копию как производственную ТТН.")
 for warning in template.warnings:
     st.warning(warning)
 if not template.fields:
     st.stop()
 st.success(f"Выбран шаблон: {template.variant}. Найдено {len(template.fields)} групп изменяемых полей.")
 
-prefix = template.id
+prefix = entry.id
 def new_document():
     for key in list(st.session_state.keys()):
         if prefix in key and key.startswith(("value_", "keep_", "crm_", "onec_", "manager_", "candidates_", "confirmed_")):
@@ -157,9 +257,9 @@ with st.expander("Вставить данные заявки, партнёра �
         crm = st.text_area("Битрикс24 — заявка / карточка партнёра", height=130, key=f"crm_{prefix}")
         onec = st.text_area("1С — дополнительные данные", height=110, key=f"onec_{prefix}")
     with c2:
-        manager = st.text_area("Указания менеджера (текст / расшифровка)", height=130, key=f"manager_{prefix}")
+        manager = st.text_area("Дополнительные указания менеджера (текст / расшифровка)", height=130, key=f"manager_{prefix}", help="Сообщение из поиска тоже учитывается при извлечении.")
         st.caption("Вставляйте только сведения, относящиеся к текущей ТТН. Номер заявки 1С не равен номеру ТТН; организация, заказчик и грузоотправитель — отдельные роли.")
-    sources = {"Битрикс": crm, "1С": onec, "Менеджер": manager}
+    sources = {"Битрикс": crm, "1С": onec, "Менеджер": "\n".join(x for x in (query, manager) if x.strip())}
     if provider != "Без ИИ":
         st.caption("Кнопка «Извлечь данные с ИИ» отправляет введённый текст выбранному провайдеру. Excel и старые значения шаблона не отправляются.")
         if st.button("Извлечь данные с ИИ", type="primary", disabled=not (api_key and any(sources.values()))):
@@ -230,6 +330,6 @@ if generated and generated[0] == fingerprint and confirmed:
     else:
         st.caption("Все отмеченные значения были оставлены исходными.")
     st.download_button("Скачать ТТН (.xlsx)", generated[1],
-                       file_name=f"{Path(template.name).stem}_ТТН.xlsx",
+                       file_name=f"{'УЧЕБНЫЙ_' if is_demo else ''}{Path(template.name).stem}_ТТН.xlsx",
                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                        type="primary")

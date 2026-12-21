@@ -143,7 +143,9 @@ def extract(provider: str, api_key: str, fields: dict[str, str],
             response = json.loads(r.read(2_000_000))
     except urllib.error.HTTPError as e:
         if e.code == 429:
-            raise RuntimeError("Лимит ИИ исчерпан. Заполните поля вручную или повторите позже.") from None
+            raise RuntimeError("HTTP 429: ограничение частоты. Возможен дневной лимит аккаунта или временная перегрузка выбранной бесплатной модели. Проверьте Activity в OpenRouter; можно попробовать другую бесплатную модель один раз или заполнить поля вручную.") from None
+        if e.code == 402:
+            raise RuntimeError("HTTP 402: проверьте баланс и ограничения ключа. Платная модель не включена автоматически.") from None
         if e.code in (401, 403):
             raise RuntimeError("Проверьте API-ключ, доступ и настройки провайдера.") from None
         if e.code in (400, 404):
