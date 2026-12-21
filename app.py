@@ -14,6 +14,8 @@ from ttn import generate, inspect_template, validate, format_field_value
 from catalog import collect, from_zip, search, content_text, auto_choice, route_query, Hit, SearchIndex, interpret, is_simulated_workbook
 from search_benchmark import run_search_benchmark, metrics as search_metrics
 from demo_catalog import demo_entries, demo_workbook, demo_zip
+from large_catalog import large_entries, large_groups, large_part_zip, root_folder, N_FILES, N_FOLDERS, FILES_PER_FOLDER
+from scale_benchmark import run_scale_benchmark, scale_metrics
 from preview import render_preview, MAX_PAGES
 
 st.set_page_config(page_title="ТТН | Алёна", page_icon="📄", layout="wide")
@@ -64,7 +66,7 @@ access_id = access_version(access_password)
 if st.session_state.get("access_verified") != access_id:
     with st.container(border=True, key="login_card"):
         st.title("Рабочий помощник Алёны")
-        st.caption("Вход в рабочее пространство подготовки ТТН · каталог 0.11")
+        st.caption("Вход в рабочее пространство подготовки ТТН · каталог 0.12")
         with st.form("login", clear_on_submit=True, border=False):
             entered = st.text_input("Пароль доступа", type="password")
             submit = st.form_submit_button("Войти", type="primary", use_container_width=True)
@@ -79,7 +81,7 @@ if st.session_state.get("access_verified") != access_id:
 
 with st.sidebar:
     st.markdown("## ТТН-помощник")
-    st.caption("Рабочий каталог Алёны · 0.11")
+    st.caption("Рабочий каталог Алёны · 0.12")
     st.divider()
     st.header("Настройки ИИ")
     provider = st.selectbox("Режим", ["Без ИИ"] + list(PROVIDERS))
@@ -163,6 +165,23 @@ with st.expander("Проверить точность поиска (60 сцен�
         st.caption(f"Top-1: {m['top1']}/{m['positive']} · Top-5: {m['top5']}/{m['positive']} (однозначные задания).")
         st.dataframe(quality_rows,hide_index=True,use_container_width=True)
 
+with st.expander("Нагрузочный тест поиска (100 сценариев, 10 000 Excel)"):
+    st.caption("Проверяет автоматический выбор маршрута и типа, похожие филиалы, опечатки, неоднозначные и отсутствующие шаблоны. Без ИИ API. Фиксированный набор синтетических сценариев, не независимая оценка на реальных данных.")
+    if st.button("Проверить поиск на 10 000 Excel", key="run_scale_quality"):
+        with st.spinner("Строим индекс и проверяем 100 запросов…"):
+            st.session_state["scale_quality_v1"] = run_scale_benchmark()
+    if "scale_quality_v1" in st.session_state:
+        scale_rows,build_ms=st.session_state["scale_quality_v1"]
+        m=scale_metrics(scale_rows)
+        c1,c2,c3=st.columns(3)
+        c1.metric("Верные решения",f"{m['correct']}/{m['total']}")
+        c2.metric("Правильный автоподбор",f"{m['positive_correct']}/{m['positive']}")
+        c3.metric("Ошибочные автовыборы",m["unsafe"])
+        st.progress(m["correct"]/m["total"],text=f"Точность решений: {100*m['correct']/m['total']:.1f}%")
+        st.caption(f"Top-1: {m['top1']}/{m['positive']} · Top-5: {m['top5']}/{m['positive']} · правильные уточнения: {m['safe']}/{m['negative']}. Построение индекса: {build_ms/1000:.2f} с; поиск и автовыбор p50: {m['p50_ms']:.2f} мс, p95: {m['p95_ms']:.2f} мс (без загрузки Excel и интерфейса).")
+        st.dataframe(scale_rows,hide_index=True,width="stretch",height=420)
+        st.download_button("Скачать результаты теста (JSON)",json.dumps(scale_rows,ensure_ascii=False,indent=2),file_name="scale_search_100.json",mime="application/json",on_click="ignore")
+
 def search_review(catalog_id, query, hits, choice, is_training):
     """Explicit, session-local labels. No automatic retraining, no file contents."""
     if not query.strip():
@@ -208,12 +227,33 @@ def search_review(catalog_id, query, hits, choice, is_training):
             st.download_button("Скачать оценки поиска (JSON)",json.dumps(list(journal.values()),ensure_ascii=False,indent=2),file_name="search_feedback.json",mime="application/json",key=f"download_reviews_{review_id}",on_click="ignore")
             st.caption("Оценки остаются в текущем сеансе. Скачайте их для последующего анализа.")
     
+LARGE_SOURCE = "Большая симуляция (10 000 Excel)"
+COMPACT_SOURCE = "Компактная симуляция (224 Excel)"
 st.subheader("1. Автоматический подбор шаблона")
 with st.container(border=True, key="catalog_source_panel"):
-    source = st.radio("Источник шаблонов", ["Симуляция рабочей папки (224 Excel)", "Рабочая папка целиком", "ZIP с вложенными папками", "Отдельные Excel"], horizontal=True)
+    source = st.radio("Источник шаблонов", [LARGE_SOURCE, COMPACT_SOURCE, "Рабочая папка целиком", "ZIP с вложенными папками", "Отдельные Excel"], horizontal=True)
     entries = []
     issues = []
-    if source == "Симуляция рабочей папки (224 Excel)":
+    if source != LARGE_SOURCE:
+        st.session_state.pop("large_zip_part",None)
+    if source == LARGE_SOURCE:
+        entries = large_entries()
+        st.info("250 папок первого уровня × 40 Excel = 10 000 документов. Названия части направлений основаны на фото Алёны, остальные смоделированы. Бланки СП-31 создаются при просмотре и выгрузке. Реквизиты вымышлены; не для перевозки.")
+        with st.expander("Посмотреть структуру и скачать части каталога"):
+            groups=large_groups()
+            st.dataframe([{"Папка":folder,"Excel":len(files),"Пример файла":files[0].name} for folder,files in groups.items()],hide_index=True,width="stretch",height=330)
+            st.caption("Скачивайте по 25 папок (1 000 Excel). Весь каталог доступен для поиска сразу, скачивать ничего не требуется. Каждый ZIP можно проверить отдельно через загрузку ZIP.")
+            part = st.selectbox("Часть каталога",range(1,11),format_func=lambda n:f"Часть {n}: папки {(n-1)*25+1}–{n*25} (1 000 Excel)")
+            saved_part = st.session_state.get("large_zip_part")
+            if saved_part and saved_part[0]!=part:
+                st.session_state.pop("large_zip_part",None)
+            if st.button("Подготовить ZIP выбранной части"):
+                with st.spinner("Формируем 1 000 Excel…"):
+                    st.session_state["large_zip_part"]=(part,large_part_zip(part))
+            saved_part = st.session_state.get("large_zip_part")
+            if saved_part and saved_part[0]==part:
+                st.download_button("Скачать выбранную часть (.zip)",saved_part[1],file_name=f"Симуляция_Общие_ТТН_часть_{part:02d}.zip",mime="application/zip",on_click="ignore")
+    elif source == COMPACT_SOURCE:
         entries = demo_entries()
         st.info("Симуляция рабочей папки: 224 бланка СП-31 с естественными названиями организаций, маршрутов и типов. «Деметра Трейдинг» и «НУФ Миллерово» — подтверждённые названия; остальные смоделированы. Реквизиты вымышлены. Не для перевозки.")
         with st.expander("Посмотреть и скачать структуру папок"):
@@ -276,8 +316,14 @@ is_training_catalog = all(e.simulation_marked for e in entries)
 folders = len({e.folder for e in entries})
 col_a, col_b = st.columns(2)
 col_a.metric("Excel в каталоге",len(entries),border=True)
-col_b.metric("Папок с Excel",folders,border=True)
-if source != "Симуляция рабочей папки (224 Excel)":
+if source == LARGE_SOURCE:
+    col_b.metric("Папок первого уровня",N_FOLDERS,border=True)
+    st.caption(f"Папок с Excel, включая вложенные: {folders}. Поиск по индексу названий и путей не расходует запросы ИИ.")
+elif source == COMPACT_SOURCE:
+    col_b.metric("Папок с Excel",folders,border=True)
+else:
+    col_b.metric("Папок с Excel",folders,border=True)
+if source not in (LARGE_SOURCE, COMPACT_SOURCE):
     st.caption("Каталог существует только в текущем сеансе. После закрытия сайта или изменения файлов выберите папку заново. Поиск бесплатный; AI API не вызывается.")
     with st.expander("Дополнительно: поиск по содержимому Excel"):
         st.caption("По умолчанию поиск быстрый: название и путь. Если реквизиты есть только внутри файла, можно прочитать текст ячеек всей папки один раз за сеанс (до 5 листов и 220 строк на лист).")
@@ -341,6 +387,24 @@ if not browse and query.strip():
         st.caption("Указанный грузоотправитель — данные новой ТТН, а не название старого шаблона. Исходное сообщение сохранено для извлечения сведений.")
 else:
     st.caption(f"Доступно для выбора: {len(hits)} Excel.")
+# Large ambiguous sets need a folder-level navigator rather than thousands
+# of near-identical Excel options. Do not silently auto-choose after filtering.
+if source == LARGE_SOURCE and len(hits)>1 and (choice is None or len(hits)>100):
+    grouped_hits={}
+    for h in hits:
+        grouped_hits.setdefault(root_folder(h.entry),[]).append(h)
+    if len(grouped_hits)>1:
+        folder_key=hashlib.sha256(json.dumps([catalog_id,query,include_old,browse],ensure_ascii=False).encode()).hexdigest()[:16]
+        st.caption(f"Совпадения в {len(grouped_hits)} папках первого уровня.")
+        folder_filter=st.selectbox("Уточнить папку среди найденных",["Все найденные направления"]+sorted(grouped_hits),key=f"folder_filter_{folder_key}")
+        if folder_filter!="Все найденные направления":
+            hits=grouped_hits[folder_filter]
+            if choice is None or choice not in hits:
+                choice=None
+                reason="Папка указана вручную. Посмотрите подходящий бланк и подтвердите его."
+    if len(hits)>100:
+        st.caption(f"Показаны первые 100 из {len(hits)}. Выберите папку выше или уточните запрос, чтобы увидеть остальные.")
+        hits=hits[:100]
 selection_key = hashlib.sha256(json.dumps([catalog_id,query,include_old,browse,[h.entry.id for h in hits]],ensure_ascii=False).encode()).hexdigest()[:16]
 # Previewing another search result must not replace the active template or
 # clear any already-entered fields until the user explicitly applies it.
@@ -556,7 +620,7 @@ if errors:
 else:
     st.success("Все отмеченные поля заполнены или подтверждены.")
 st.caption("Неотмеченные ячейки, включая намеренно пустые данные водителя, не изменяются. В пилоте скачивание формирует .xlsx.")
-fingerprint = hashlib.sha256(json.dumps(["0.11", prefix, values, sorted(keep)], ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+fingerprint = hashlib.sha256(json.dumps(["0.12", prefix, values, sorted(keep)], ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 confirmed = st.checkbox("Проверила маршрут, реквизиты, новые значения и исходные поля, оставленные без изменений.",
                         key=f"confirmed_{prefix}_{fingerprint}")
 if st.button("Сформировать ТТН", type="primary", disabled=bool(errors) or not confirmed, use_container_width=True):

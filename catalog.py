@@ -25,7 +25,7 @@ SIMULATION_WATERMARK = 'СИМУЛЯЦИЯ — НЕ ДЛЯ ПЕРЕВОЗКИ'
 # Conversational filler, not business identifiers. Keep destination, subtype,
 # names, numeric template numbers and other potentially meaningful constraints.
 STOP = set("""а и на по в во от до из за с со для о об к ко у мне нам тебя ты вы это этот эти ту тут там вот
-пожалуйста пж лен ален алена привет доброе добрый день вечер утро подскажи скажи сделай сделайте нужна нужны
+пожалуйста пж лен ален алена аленка привет доброго утра доброе добрый день вечер утро подскажи скажи сделай сделайте нужна нужны
 нужно ттн ттнки ттнку ттнок ттнка накладную накладная накладной товарно транспортная товарная транспортную
 файл файлы бланк бланки шаблон шаблоны сейчас делаешь делаете если да то скинь отправь
 номер машину машины машина едет поедет будет подготовь приготовь оформи оформите найди найти подбери
@@ -65,6 +65,7 @@ def tokens(value: str) -> list[str]:
     value = re.sub(r'(?<![а-яa-z0-9])н[\s.-]+у[\s.-]+ф(?![а-яa-z0-9])', 'нуф', value)
     value = re.sub(r'(?<![а-яa-z0-9])с[\s.-]+в[\s.-]+с(?![а-яa-z0-9])', 'свс', value)
     value = re.sub(r'(?<![а-яa-z0-9])деклсвс(?![а-яa-z0-9])', 'декл свс', value)
+    value = re.sub(r'(?<![а-яa-z0-9])эл[\s.-]+р(?![а-яa-z0-9])','элеватор',value)
     result = []
     for t in norm(value).split():
         if t.startswith('деклар'):
@@ -173,7 +174,7 @@ class Entry:
     def folder(self) -> str:
         return str(PurePosixPath(self.path).parent)
 
-    @property
+    @cached_property
     def archived(self) -> bool:
         # Do not mistake real place names (Старый Оскол, Староминская)
         # for an archive. Only explicit archive/old-form markers.
@@ -301,7 +302,9 @@ GENERIC = {'учебный','учебная','учебное','пример','о
 
 def _route(words: set[str]) -> str:
     rk = bool(words & RKHP_WORDS)
-    nu = bool(words & NUF_WORDS) or {'утиные','фермы'} <= words
+    # Миллерово is a city, not a unique counterparty. Other branches in the
+    # same city must remain discoverable and must not be classified as НУФ.
+    nu = 'нуф' in words or {'утиные','фермы'} <= words
     return 'conflict' if rk and nu else 'rkhp' if rk else 'nuf' if nu else ''
 
 
@@ -432,6 +435,9 @@ class SearchIndex:
     """
     def __init__(self, entries: list[Entry], contents: dict[str,str] | None = None):
         self.records=[]
+        self.postings={}
+        self.route_rows={}
+        self.variant_rows={}
         vocab=set()
         for e in entries:
             name=set(tokens(e.name))
@@ -444,7 +450,12 @@ class SearchIndex:
             for segment in PurePosixPath(e.path).parts:
                 segment_tokens=[t for t in tokens(segment) if t not in STOP]
                 pairs.update(zip(segment_tokens,segment_tokens[1:]))
+            row=len(self.records)
             self.records.append(Record(e,name,path,body,r or cr,v or cv,'ркхп' in tokens(e.folder),not r and bool(cr),not v and bool(cv),pairs))
+            for word in path | body:
+                self.postings.setdefault(word,set()).add(row)
+            self.route_rows.setdefault(r or cr,set()).add(row)
+            self.variant_rows.setdefault(v or cv,set()).add(row)
             if not e.archived:
                 vocab.update(path)
         # Compare an unknown word once against the filename/path vocabulary,
@@ -464,9 +475,34 @@ class SearchIndex:
         forms=set().union(*(self.by_stem.get(f,set()) for f in _forms(term)))
         if forms:
             return forms
-        if len(term)<5:
-            return set()
-        return {w for k in (len(term)-1,len(term),len(term)+1) for w in self.by_length.get(k,()) if len(w)>=5 and _one_edit(term,w)}
+        # Permit a deletion/insertion in a short identifier when the other
+        # spelling has at least five letters. Auto-choice still needs anchors.
+        return {w for k in (len(term)-1,len(term),len(term)+1) for w in self.by_length.get(k,()) if len(w)>=4 and max(len(term),len(w))>=5 and _one_edit(term,w)}
+
+
+    def candidates(self,intent: Intent,corrections: dict[str,set[str]]):
+        """Use inverted token postings rather than scan the entire corpus.
+        Retain every record that could satisfy the existing ranker's rules.
+        Unknown identifiers cannot turn a type-only match into a valid partial.
+        """
+        terms=set(intent.terms)
+        informative=terms-TYPE_WORDS-GENERIC
+        selected=set()
+        for term in informative or terms:
+            if ((intent.route=='rkhp' and term in RKHP_WORDS|{'трейдинг'})
+                or (intent.route=='nuf' and term in NUF_WORDS|{'утиные','фермы'})):
+                selected.update(self.route_rows.get(intent.route,()))
+            elif intent.variant and term in TYPE_WORDS:
+                selected.update(self.variant_rows.get(intent.variant,()))
+            else:
+                selected.update(self.postings.get(term,()))
+                for corrected in corrections[term]:
+                    selected.update(self.postings.get(corrected,()))
+        if intent.route:
+            selected.intersection_update(self.route_rows.get(intent.route,()))
+        if intent.variant:
+            selected.intersection_update(self.variant_rows.get(intent.variant,()))
+        return (self.records[i] for i in sorted(selected))
 
 
 def _variant_label(entry: Entry) -> str:
@@ -516,7 +552,7 @@ def auto_choice(hits: list[Hit], query: str, *, contents: dict[str, str] | None 
         if len(folders)==1 and len(types)==1 and bool(next(iter(types))) and known_folder and all(h.route_rule for h in pool):
             return pool[0],'Правило Алёны: любой подходящий бланк одной папки РКХП и одного типа. Выбран первый по порядку.'
     if all(h.entry.demo_recipe for h in pool) and len({(h.entry.folder,h.entry.variant) for h in pool})==1:
-        return pool[0],'Одинаковые учебные формы одного маршрута и типа.'
+        return pool[0],'В симуляции бланки одного маршрута и типа взаимозаменяемы.'
     return None,'Найдено несколько подходящих форм. Проверьте лучший вариант; при различии маршрута или типа нужно уточнение.'
 
 
@@ -532,7 +568,7 @@ def search(entries: list[Entry], query: str, *, contents: dict[str,str] | None =
     corrections={t:ix.corrections(t) for t in q}
     query_pairs={p for p in zip(q,q[1:]) if not set(p)&TYPE_WORDS and not set(p)&{'учебный','учебная','учебное'}}
     hits=[]
-    for r in ix.records:
+    for r in ix.candidates(intent,corrections):
         e=r.entry
         if e.archived and not include_archived:
             continue

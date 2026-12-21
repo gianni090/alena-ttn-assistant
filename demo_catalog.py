@@ -28,6 +28,14 @@ SELLERS = (
     ('КФХ Ковалёв Д.А.', 'КФХ Ковалёв Д.А.'),
     ('ООО Озёрная Нива', 'ООО «Озёрная Нива»'),
     ('КФХ Белов М.И.', 'КФХ Белов М.И.'),
+    ('ООО Хлебное поле', 'ООО «Хлебное поле»'),
+    ('КФХ Громов В.К.', 'КФХ Громов В.К.'),
+    ('ООО Исток', 'ООО «Исток»'),
+    ('ИП Панов Д.С.', 'ИП Панов Д.С.'),
+    ('ООО Степная долина', 'ООО «Степная долина»'),
+    ('КФХ Лесков Н.А.', 'КФХ Лесков Н.А.'),
+    ('ООО Полюс Зерно', 'ООО «Полюс Зерно»'),
+    ('ИП Миронов С.Р.', 'ИП Миронов С.Р.'),
 )
 
 # Two known folder names and their confirmed route relationship; the other
@@ -134,10 +142,10 @@ def demo_workbook(e: Entry) -> bytes:
     return out.getvalue()
 
 
-def demo_zip() -> bytes:
+def demo_zip(entries: list[Entry] | tuple[Entry, ...] | None = None) -> bytes:
     out=io.BytesIO()
     with zipfile.ZipFile(out,'w',zipfile.ZIP_DEFLATED) as z:
         z.comment=SIMULATION_ARCHIVE_COMMENT
-        for e in demo_entries():
+        for e in demo_entries() if entries is None else entries:
             z.writestr(e.path,demo_workbook(e))
     return out.getvalue()
