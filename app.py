@@ -8,6 +8,7 @@ from pathlib import Path
 import streamlit as st
 
 from ai import PROVIDERS, extract
+from benchmark import run_benchmark, CASES
 from ttn import generate, inspect_template, rank_templates, validate
 
 st.set_page_config(page_title="ТТН | Алёна", page_icon="📄", layout="wide")
@@ -41,7 +42,8 @@ with st.sidebar:
         else:
             api_key = st.text_input("API-ключ", type="password",
                                     help="Ключ нужен только для текущего сеанса. Для постоянной работы задайте его в Secrets.")
-        st.caption("Используется бесплатная модель. При ограничении запросов работайте вручную.")
+        st.caption("Выбрана бесплатная модель: " + PROVIDERS[provider][1])
+        st.caption("Без автоматического платного переключения.")
     else:
         api_key = ""
         st.caption("Поиск, заполнение и скачивание работают без API-ключа.")
@@ -51,6 +53,31 @@ with st.sidebar:
 
 st.title("Подготовка ТТН")
 st.caption("Выберите шаблон, перенесите данные из заявки и проверьте готовую копию.")
+
+with st.expander("Проверка качества ИИ на учебных примерах"):
+    st.caption("Три сценария на полностью вымышленных данных: полная заявка, пропущенные реквизиты и противоречия. Не отправляет рабочие Excel или введённые данные.")
+    if provider == "Без ИИ" or not api_key:
+        st.info("Выберите модель в настройках и подключите API-ключ.")
+    elif st.button("Проверить выбранную модель (до 3 запросов)"):
+        with st.spinner("Тестируем модель на вымышленных задачах…"):
+            rows = run_benchmark(provider, api_key)
+        st.session_state.setdefault("benchmarks", {})[provider] = rows
+    results = st.session_state.get("benchmarks", {})
+    if results:
+        summary = []
+        for name, rows in results.items():
+            complete = len(rows) == len(CASES) and all(r["Статус"] == "OK" for r in rows)
+            summary.append({"Модель": name, "Тест": "Завершён" if complete else "Не завершён",
+                            "Верно": sum(r["Верно"] for r in rows),
+                            "Необходимые данные": sum(r["Нужно"] for r in rows),
+                            "Ошибочные поля": sum(r["Ошибочно"] for r in rows),
+                            "Пропуски": sum(r["Пропущено"] for r in rows),
+                            "Время, с": round(sum(r["Секунды"] for r in rows), 1)})
+        st.dataframe(summary, hide_index=True, use_container_width=True)
+        for name, rows in results.items():
+            st.caption(name)
+            st.dataframe(rows, hide_index=True, use_container_width=True)
+        st.caption("Выбирайте модели без ложных реквизитов; сравнивайте точность и время только при завершённых тестах.")
 
 st.subheader("1. Подберите шаблон")
 uploads = st.file_uploader("Загрузите Excel из рабочей папки", type=["xls","xlsx"],
@@ -103,7 +130,7 @@ with st.expander("Вставить данные заявки, партнёра �
         onec = st.text_area("1С — дополнительные данные", height=110, key=f"onec_{prefix}")
     with c2:
         manager = st.text_area("Указания менеджера (текст / расшифровка)", height=130, key=f"manager_{prefix}")
-        st.caption("Вставляйте только сведения, относящиеся к текущей ТТН.")
+        st.caption("Вставляйте только сведения, относящиеся к текущей ТТН. Номер заявки 1С не равен номеру ТТН; организация, заказчик и грузоотправитель — отдельные роли.")
     sources = {"Битрикс": crm, "1С": onec, "Менеджер": manager}
     if provider != "Без ИИ":
         consent = st.checkbox("Разрешаю отправить введённый здесь текст выбранному API для извлечения полей.",
