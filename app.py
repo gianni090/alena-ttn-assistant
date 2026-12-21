@@ -133,9 +133,8 @@ with st.expander("Вставить данные заявки, партнёра �
         st.caption("Вставляйте только сведения, относящиеся к текущей ТТН. Номер заявки 1С не равен номеру ТТН; организация, заказчик и грузоотправитель — отдельные роли.")
     sources = {"Битрикс": crm, "1С": onec, "Менеджер": manager}
     if provider != "Без ИИ":
-        consent = st.checkbox("Разрешаю отправить введённый здесь текст выбранному API для извлечения полей.",
-                              help="Excel и исходные значения старого шаблона не отправляются.")
-        if st.button("Извлечь данные с ИИ", type="primary", disabled=not (consent and api_key and any(sources.values()))):
+        st.caption("Кнопка «Извлечь данные с ИИ» отправляет введённый текст выбранному провайдеру. Excel и старые значения шаблона не отправляются.")
+        if st.button("Извлечь данные с ИИ", type="primary", disabled=not (api_key and any(sources.values()))):
             try:
                 with st.spinner("Извлекаю только найденные значения…"):
                     candidates = extract(provider, api_key, {f.key:f.label for f in template.fields}, sources)
