@@ -27,6 +27,68 @@ FIELD_RULES = {
 }
 
 
+def _credential(provider: str, api_key: str) -> str:
+    key = api_key.strip()
+    if provider not in PROVIDERS or not key:
+        raise ValueError("Выберите провайдера и задайте API-ключ.")
+    if not key.isascii() or any(not 33 <= ord(c) <= 126 or c in '\"\'' for c in key):
+        raise ValueError("Вставьте только API-ключ без кавычек, пробелов и слова Bearer.")
+    if provider.startswith("Groq") and key.startswith("sk-or-"):
+        raise ValueError("В режиме Groq нужен ключ Groq, а не OpenRouter.")
+    if provider.startswith("OpenRouter") and key.startswith("gsk_"):
+        raise ValueError("В режиме OpenRouter нужен ключ OpenRouter, а не Groq.")
+    return key
+
+
+def _api_error(provider: str, status: int) -> str:
+    groq = provider.startswith("Groq")
+    name = "Groq" if groq else "OpenRouter"
+    if status == 401:
+        return f"HTTP 401 ({name}): ключ не принят. Проверьте, что он создан именно в {name}, скопирован полностью и не отозван."
+    if status == 403:
+        return f"HTTP 403 ({name}): доступ запрещён провайдером. Проверьте права ключа, проект и ограничения доступа аккаунта. Причина отказа пока не установлена."
+    if status == 429:
+        page = "Limits в Groq Console" if groq else "Activity в OpenRouter"
+        return f"HTTP 429 ({name}): ограничение частоты. Возможен лимит аккаунта или перегрузка модели. Проверьте {page}; повторите позже."
+    if status == 402:
+        return f"HTTP 402 ({name}): проверьте баланс и ограничения ключа. Платная модель не включается автоматически."
+    if status in (400, 404):
+        return f"HTTP {status} ({name}): модель, запрос или режим недоступны. Проверьте API-ключ и настройки модели."
+    return f"ИИ недоступен (HTTP {status}, {name}). Ручное заполнение остаётся доступным."
+
+
+def check_connection(provider: str, api_key: str) -> tuple[bool, str]:
+    """Check credentials without sending documents or requesting generation."""
+    try:
+        key = _credential(provider, api_key)
+    except ValueError as exc:
+        return False, str(exc)
+    groq = provider.startswith("Groq")
+    url = ("https://api.groq.com/openai/v1/models" if groq
+           else "https://openrouter.ai/api/v1/key")
+    request = urllib.request.Request(url, headers={"Authorization": f"Bearer {key}",
+                                                "Accept": "application/json"}, method="GET")
+    try:
+        with urllib.request.urlopen(request, timeout=15) as response:
+            data = json.loads(response.read(2_000_000))["data"]
+    except urllib.error.HTTPError as exc:
+        return False, _api_error(provider, exc.code)
+    except (urllib.error.URLError, TimeoutError, OSError):
+        return False, "Не удалось связаться с провайдером. Проверьте доступность сервиса и повторите позже."
+    except (ValueError, KeyError, TypeError):
+        return False, "Провайдер вернул неожиданный ответ. Проверка не завершена."
+    if groq:
+        if not isinstance(data, list):
+            return False, "Groq вернул неожиданный список моделей. Проверка не завершена."
+        model = PROVIDERS[provider][1]
+        if not any(isinstance(item, dict) and item.get("id") == model and item.get("active", True) for item in data):
+            return False, f"HTTP 200 (Groq): ключ принят, но модель {model} отсутствует в списке активных моделей."
+        return True, f"HTTP 200 (Groq): ключ принят, модель {model} найдена. Можно проверить извлечение данных."
+    if not isinstance(data, dict):
+        return False, "OpenRouter вернул неожиданный ответ о ключе. Проверка не завершена."
+    return True, "HTTP 200 (OpenRouter): ключ принят. Лимит бесплатных генераций и доступность модели проверяются при извлечении данных."
+
+
 def _normalized(s: str) -> str:
     return re.sub(r"\s+", " ", s.strip())
 
@@ -101,8 +163,7 @@ def _response_format(model: str, fields: dict[str, str]) -> dict:
 
 def extract(provider: str, api_key: str, fields: dict[str, str],
             sources: dict[str, str]) -> dict[str, dict[str, str]]:
-    if provider not in PROVIDERS or not api_key.strip():
-        raise ValueError("Выберите провайдера и задайте API-ключ.")
+    api_key = _credential(provider, api_key)
     total = sum(len(s) for s in sources.values())
     if not total or total > MAX_CHARS:
         raise ValueError("Вставьте исходный текст объёмом до 14 000 символов.")
@@ -142,15 +203,7 @@ def extract(provider: str, api_key: str, fields: dict[str, str],
         with urllib.request.urlopen(request, timeout=60) as r:
             response = json.loads(r.read(2_000_000))
     except urllib.error.HTTPError as e:
-        if e.code == 429:
-            raise RuntimeError("HTTP 429: ограничение частоты. Возможен дневной лимит аккаунта или временная перегрузка выбранной бесплатной модели. Проверьте Activity в OpenRouter; можно попробовать другую бесплатную модель один раз или заполнить поля вручную.") from None
-        if e.code == 402:
-            raise RuntimeError("HTTP 402: проверьте баланс и ограничения ключа. Платная модель не включена автоматически.") from None
-        if e.code in (401, 403):
-            raise RuntimeError("Проверьте API-ключ, доступ и настройки провайдера.") from None
-        if e.code in (400, 404):
-            raise RuntimeError("Модель или нужный режим недоступны. Выберите другую бесплатную модель; настройки конфиденциальности не отключаются.") from None
-        raise RuntimeError(f"ИИ недоступен (HTTP {e.code}). Ручное заполнение остаётся доступным.") from None
+        raise RuntimeError(_api_error(provider, e.code)) from None
     except (urllib.error.URLError, TimeoutError):
         raise RuntimeError("Не удалось связаться с ИИ. Попробуйте позже или заполните вручную.") from None
     try:

@@ -8,7 +8,7 @@ from pathlib import Path
 import streamlit as st
 
 from access import is_configured, verify_password, access_version
-from ai import PROVIDERS, extract
+from ai import PROVIDERS, extract, check_connection
 from benchmark import run_benchmark, CASES
 from ttn import generate, inspect_template, validate
 from catalog import collect, from_zip, search, content_text, Hit
@@ -62,7 +62,7 @@ access_id = access_version(access_password)
 if st.session_state.get("access_verified") != access_id:
     with st.container(border=True, key="login_card"):
         st.title("Рабочий помощник Алёны")
-        st.caption("Вход в рабочее пространство подготовки ТТН · каталог 0.3")
+        st.caption("Вход в рабочее пространство подготовки ТТН · каталог 0.4")
         with st.form("login", clear_on_submit=True, border=False):
             entered = st.text_input("Пароль доступа", type="password")
             submit = st.form_submit_button("Войти", type="primary", use_container_width=True)
@@ -77,7 +77,7 @@ if st.session_state.get("access_verified") != access_id:
 
 with st.sidebar:
     st.markdown("## ТТН-помощник")
-    st.caption("Рабочий каталог Алёны · 0.3")
+    st.caption("Рабочий каталог Алёны · 0.4")
     st.divider()
     st.header("Настройки ИИ")
     provider = st.selectbox("Режим", ["Без ИИ"] + list(PROVIDERS))
@@ -88,10 +88,18 @@ with st.sidebar:
             st.success("API-ключ настроен администратором")
             api_key = configured
         else:
-            api_key = st.text_input("API-ключ", type="password",
-                                    help="Ключ нужен только для текущего сеанса. Для постоянной работы задайте его в Secrets.")
+            api_key = st.text_input("API-ключ", type="password", key=f"api_{secret_name}",
+                                    help="Вставьте ключ выбранного провайдера без кавычек и слова Bearer. Для постоянной работы задайте его в Secrets.")
         st.caption("Выбрана бесплатная модель: " + PROVIDERS[provider][1])
         st.caption("Без автоматического платного переключения.")
+        if st.button("Проверить API-ключ", disabled=not api_key.strip(), use_container_width=True):
+            with st.spinner("Проверяем подключение…"):
+                ok, message = check_connection(provider, api_key)
+            if ok:
+                st.success(message)
+            else:
+                st.error(message)
+        st.caption("Проверка ключа не отправляет документы и не запускает генерацию текста.")
     else:
         api_key = ""
         st.caption("Поиск, заполнение и скачивание работают без API-ключа.")

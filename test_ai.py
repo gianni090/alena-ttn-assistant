@@ -1,10 +1,71 @@
 import json
+import io
+import urllib.error
 import unittest
-from ai import PROVIDERS, parse_response, _response_format
+from unittest.mock import patch
+from ai import PROVIDERS, parse_response, _response_format, check_connection, extract
 from benchmark import FIELDS, CASES, score_case, run_benchmark
 
 
 class TestAI(unittest.TestCase):
+    def test_groq_connection_without_generation(self):
+        provider = "Groq (бесплатный лимит)"
+        with patch("ai.urllib.request.urlopen", return_value=io.BytesIO(b'{"data":[{"id":"openai/gpt-oss-20b"}]}')) as urlopen:
+            ok, result = check_connection(provider, "dummy")
+            request = urlopen.call_args.args[0]
+            self.assertTrue(ok)
+            self.assertIn("HTTP 200", result)
+            self.assertEqual(request.get_method(), "GET")
+            self.assertEqual(request.full_url, "https://api.groq.com/openai/v1/models")
+            self.assertEqual(request.get_header("Authorization"), "Bearer dummy")
+            self.assertIsNone(request.data)
+
+    def test_groq_model_not_available(self):
+        with patch("ai.urllib.request.urlopen", return_value=io.BytesIO(b'{"data":[{"id":"openai/gpt-oss-20b","active":false}]}')):
+            ok, result = check_connection("Groq (бесплатный лимит)", "dummy")
+        self.assertFalse(ok)
+        self.assertIn("ключ принят", result)
+        self.assertIn("отсутствует", result)
+
+    def test_openrouter_key_check_without_generation(self):
+        with patch("ai.urllib.request.urlopen", return_value=io.BytesIO(b'{"data":{"limit_remaining":1}}')) as urlopen:
+            ok, result = check_connection("OpenRouter — GLM 5.3 (free)", "dummy")
+            request = urlopen.call_args.args[0]
+            self.assertTrue(ok)
+            self.assertEqual(request.full_url, "https://openrouter.ai/api/v1/key")
+            self.assertEqual(request.get_method(), "GET")
+            self.assertIsNone(request.data)
+
+    def test_safe_distinct_http_errors_in_check_and_extraction(self):
+        provider = "Groq (бесплатный лимит)"
+        for code, expected in [(401, "ключ не принят"), (403, "доступ запрещён"), (429, "Limits в Groq Console")]:
+            with self.subTest(code=code):
+                error = urllib.error.HTTPError("https://api.groq.com/", code, "sensitive-dummy", {}, io.BytesIO(b"sensitive-dummy"))
+                with patch("ai.urllib.request.urlopen", side_effect=error):
+                    ok, result = check_connection(provider, "dummy")
+                    self.assertFalse(ok)
+                    self.assertIn(f"HTTP {code}", result)
+                    self.assertIn(expected, result)
+                    self.assertNotIn("sensitive-dummy", result)
+                    with self.assertRaises(RuntimeError) as caught:
+                        extract(provider, "dummy", {"okpo":"ОКПО"}, {"1С":"ОКПО 12345678"})
+                    self.assertEqual(str(caught.exception), result)
+
+    def test_wrong_provider_and_invalid_token(self):
+        with patch("ai.urllib.request.urlopen") as urlopen:
+            for provider, key in [("Groq (бесплатный лимит)", "sk-or-dummy"), ("OpenRouter — GLM 5.3 (free)", "gsk_dummy"), ("Groq (бесплатный лимит)", "Bearer dummy"), ("Groq (бесплатный лимит)", "dummy\nkey")]:
+                with self.subTest(provider=provider):
+                    ok, result = check_connection(provider, key)
+                    self.assertFalse(ok)
+                    self.assertNotIn(key, result)
+            urlopen.assert_not_called()
+
+    def test_unexpected_provider_response(self):
+        with patch("ai.urllib.request.urlopen", return_value=io.BytesIO(b'not JSON')):
+            ok, result = check_connection("Groq (бесплатный лимит)", "dummy")
+        self.assertFalse(ok)
+        self.assertIn("Проверка не завершена", result)
+
     def test_exact_grounding_and_unknown(self):
         raw = json.dumps({"fields": {
             "okpo": {"value":"12345678","source":"1С","evidence":"ОКПО 12345678"},
