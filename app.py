@@ -11,11 +11,12 @@ from access import is_configured, verify_password, access_version
 from ai import PROVIDERS, extract, check_connection
 from benchmark import run_benchmark, CASES
 from ttn import generate, inspect_template, validate, format_field_value
-from catalog import collect, from_zip, search, content_text, auto_choice, route_query, Hit, SearchIndex, interpret, is_simulated_workbook
+from catalog import collect, from_zip, from_manifest, verify_manifest_upload, search, content_text, auto_choice, route_query, Hit, SearchIndex, interpret, is_simulated_workbook
 from search_benchmark import run_search_benchmark, metrics as search_metrics
 from demo_catalog import demo_entries, demo_workbook, demo_zip
 from large_catalog import large_entries, large_groups, large_part_zip, root_folder, N_FILES, N_FOLDERS, FILES_PER_FOLDER
 from scale_benchmark import run_scale_benchmark, scale_metrics
+from stress_benchmark import run_stress_benchmark, metrics as stress_metrics, summary as stress_summary
 from preview import render_preview, MAX_PAGES
 
 st.set_page_config(page_title="ТТН | Алёна", page_icon="📄", layout="wide")
@@ -66,7 +67,7 @@ access_id = access_version(access_password)
 if st.session_state.get("access_verified") != access_id:
     with st.container(border=True, key="login_card"):
         st.title("Рабочий помощник Алёны")
-        st.caption("Вход в рабочее пространство подготовки ТТН · каталог 0.12")
+        st.caption("Вход в рабочее пространство подготовки ТТН · каталог 0.13")
         with st.form("login", clear_on_submit=True, border=False):
             entered = st.text_input("Пароль доступа", type="password")
             submit = st.form_submit_button("Войти", type="primary", use_container_width=True)
@@ -81,7 +82,7 @@ if st.session_state.get("access_verified") != access_id:
 
 with st.sidebar:
     st.markdown("## ТТН-помощник")
-    st.caption("Рабочий каталог Алёны · 0.12")
+    st.caption("Рабочий каталог Алёны · 0.13")
     st.divider()
     st.header("Настройки ИИ")
     provider = st.selectbox("Режим", ["Без ИИ"] + list(PROVIDERS))
@@ -182,6 +183,35 @@ with st.expander("Нагрузочный тест поиска (100 сценар
         st.dataframe(scale_rows,hide_index=True,width="stretch",height=420)
         st.download_button("Скачать результаты теста (JSON)",json.dumps(scale_rows,ensure_ascii=False,indent=2),file_name="scale_search_100.json",mime="application/json",on_click="ignore")
 
+with st.expander("Расширенная валидация поиска (3 000 сценариев)"):
+    st.caption("12 групп по 250 запросов; 1 968 для доработки правил, 1 032 — контрольные, с другими семействами контрагентов и формулировками. Фиксированный синтетический набор, не независимая рабочая выборка. Без API.")
+    if st.button("Запустить 3 000 проверок",key="run_stress"):
+        prog=st.progress(0,text="Строим индекс…")
+        rows,build,dataset=run_stress_benchmark(progress=lambda i,n:prog.progress(i/n,text=f"Проверено {i} из {n}"))
+        prog.empty()
+        st.session_state["stress_v1"]=(rows,build,dataset)
+    if "stress_v1" in st.session_state:
+        rows,build,dataset=st.session_state["stress_v1"]
+        m=stress_metrics(rows)
+        hold=stress_metrics([r for r in rows if r["Выборка"]=="Контроль"])
+        c1,c2,c3=st.columns(3)
+        c1.metric("Верные решения",f"{m['correct']}/{m['total']}")
+        c2.metric("Контроль: верные решения",f"{hold['correct']}/{hold['total']}")
+        c3.metric("Ошибочные автовыборы",m["unsafe"])
+        st.caption(f"Контроль: Top-1 {hold['top1']}/{hold['positive']}; правильный автоподбор {hold['positive_correct']}/{hold['positive']}; правильные уточнения {hold['safe']}/{hold['negative']}. p95 всего набора {m['p95_ms']:.2f} мс без открытия Excel.")
+        def readable(summary,key):
+            return [{key:r[key],"Запросов":r["total"],"Верно":r["correct"],"Точность решений":f"{100*r['correct']/r['total']:.1f}%","Верный автоподбор":f"{r['positive_correct']}/{r['positive']}","Ложный автовыбор":r["unsafe"],"Top-1":f"{r['top1']}/{r['positive']}"} for r in summary]
+        st.dataframe(readable(stress_summary(rows,"Выборка"),"Выборка"),hide_index=True,width="stretch")
+        part=st.radio("Разбивка ошибок",["Все 3 000","Только контроль"],horizontal=True,key="stress_part")
+        shown=rows if part=="Все 3 000" else [r for r in rows if r["Выборка"]=="Контроль"]
+        st.dataframe(readable(stress_summary(shown,"Сценарий"),"Сценарий"),hide_index=True,width="stretch")
+        errors=[r for r in shown if not r["Верно"]]
+        st.caption(f"Ошибочных или требующих лишнего уточнения запросов: {len(errors)}.")
+        if errors:
+            st.dataframe(errors,hide_index=True,width="stretch",height=320)
+        st.download_button("Скачать все 3 000 результатов (JSON)",json.dumps({"dataset":dataset,"build_ms":build,"rows":rows},ensure_ascii=False,indent=2),file_name="stress_search_3000.json",mime="application/json",on_click="ignore")
+        st.caption(f"Идентификатор набора: {dataset}. Точность на реальной папке измеряется отдельно.")
+
 def search_review(catalog_id, query, hits, choice, is_training):
     """Explicit, session-local labels. No automatic retraining, no file contents."""
     if not query.strip():
@@ -229,9 +259,10 @@ def search_review(catalog_id, query, hits, choice, is_training):
     
 LARGE_SOURCE = "Большая симуляция (10 000 Excel)"
 COMPACT_SOURCE = "Компактная симуляция (224 Excel)"
+NETWORK_SOURCE = "Сетевая папка — каталог (JSON)"
 st.subheader("1. Автоматический подбор шаблона")
 with st.container(border=True, key="catalog_source_panel"):
-    source = st.radio("Источник шаблонов", [LARGE_SOURCE, COMPACT_SOURCE, "Рабочая папка целиком", "ZIP с вложенными папками", "Отдельные Excel"], horizontal=True)
+    source = st.radio("Источник шаблонов", [LARGE_SOURCE, NETWORK_SOURCE, COMPACT_SOURCE, "Рабочая папка целиком", "ZIP с вложенными папками", "Отдельные Excel"], horizontal=True)
     entries = []
     issues = []
     if source != LARGE_SOURCE:
@@ -268,6 +299,27 @@ with st.container(border=True, key="catalog_source_panel"):
                     st.session_state["demo_zip_sp31_v2"] = demo_zip()
             if "demo_zip_sp31_v2" in st.session_state:
                 st.download_button("Скачать симуляцию (.zip)", st.session_state["demo_zip_sp31_v2"], file_name="Симуляция_Общие_ТТН.zip", mime="application/zip")
+    elif source == NETWORK_SOURCE:
+        st.info("Для общей папки на корпоративном сервере. Облачный сайт не имеет прямого доступа к сети компании. Сначала составьте маленький каталог на рабочем компьютере, затем загружайте только выбранный Excel.")
+        helper=(Path(__file__).resolve().parent/"network_catalog.html").read_bytes()
+        st.download_button("Скачать помощник сетевой папки (.html)",helper,file_name="network_catalog.html",mime="text/html",on_click="ignore")
+        st.markdown("""1. Откройте скачанный HTML в Edge или Chrome, выберите общую папку через Проводник.
+2. Скачайте каталог JSON и загрузите его ниже.
+3. После поиска вставьте точный относительный путь обратно в помощник, скачайте один Excel и загрузите его в приложение.""")
+        st.caption("HTML работает локально. JSON передаёт названия и размеры (не содержимое файлов, не абсолютный сетевой адрес). До 25 000 файлов, JSON до 16 МБ, отдельный Excel до 16 МБ. Доступ к сети и папке остаётся у Windows.")
+        manifest=st.file_uploader("Загрузите каталог JSON",type=["json"],key="network_manifest")
+        if manifest:
+            try:
+                raw=manifest.getvalue()
+                digest=hashlib.sha256(raw).hexdigest()
+                stored=st.session_state.get("manifest_catalog")
+                if not stored or stored[0]!=digest:
+                    entries=from_manifest(raw)
+                    st.session_state["manifest_catalog"]=(digest,entries)
+                else:
+                    entries=stored[1]
+            except Exception as exc:
+                st.error(str(exc));st.stop()
     elif source == "Рабочая папка целиком":
         st.caption("Выберите корневую папку «Общие ТТН», а не конкретный файл. Excel из вложенных папок попадут в каталог автоматически. Путь сохраняется относительно выбранной папки. Excel загружаются на сервер приложения для текущего сеанса, не в GitHub.")
         uploads = st.file_uploader("Выберите папку с ТТН", type=["xls", "xlsx"], accept_multiple_files="directory", key="folder_upload")
@@ -323,7 +375,9 @@ elif source == COMPACT_SOURCE:
     col_b.metric("Папок с Excel",folders,border=True)
 else:
     col_b.metric("Папок с Excel",folders,border=True)
-if source not in (LARGE_SOURCE, COMPACT_SOURCE):
+if source == NETWORK_SOURCE:
+    st.caption("Поиск по названиям и относительным путям. Содержимое Excel пока не загружено. Обновите JSON после изменения папки.")
+elif source not in (LARGE_SOURCE, COMPACT_SOURCE):
     st.caption("Каталог существует только в текущем сеансе. После закрытия сайта или изменения файлов выберите папку заново. Поиск бесплатный; AI API не вызывается.")
     with st.expander("Дополнительно: поиск по содержимому Excel"):
         st.caption("По умолчанию поиск быстрый: название и путь. Если реквизиты есть только внутри файла, можно прочитать текст ячеек всей папки один раз за сеанс (до 5 листов и 220 строк на лист).")
@@ -389,10 +443,10 @@ else:
     st.caption(f"Доступно для выбора: {len(hits)} Excel.")
 # Large ambiguous sets need a folder-level navigator rather than thousands
 # of near-identical Excel options. Do not silently auto-choose after filtering.
-if source == LARGE_SOURCE and len(hits)>1 and (choice is None or len(hits)>100):
+if source in (LARGE_SOURCE,NETWORK_SOURCE) and len(hits)>1 and (choice is None or len(hits)>100):
     grouped_hits={}
     for h in hits:
-        grouped_hits.setdefault(root_folder(h.entry),[]).append(h)
+        grouped_hits.setdefault(root_folder(h.entry) if h.entry.path.count("/")>=2 else "(В корне)",[]).append(h)
     if len(grouped_hits)>1:
         folder_key=hashlib.sha256(json.dumps([catalog_id,query,include_old,browse],ensure_ascii=False).encode()).hexdigest()[:16]
         st.caption(f"Совпадения в {len(grouped_hits)} папках первого уровня.")
@@ -459,10 +513,23 @@ with st.container(border=True, key="selected_template_panel"):
             st.caption(evidence)
         if hit is None or v.id != hit.entry.id:
             st.info("Это просмотр другого варианта. Бланк для заполнения изменится только после подтверждения.")
-        try:
-            preview_data = demo_workbook(v) if v.demo_recipe else v.read_data()
-        except Exception:
-            st.error("Этот Excel не удалось открыть. Выберите другой найденный файл.")
+        if v.manifest_size is not None:
+            st.caption("Скопируйте точный относительный путь в скачанный HTML-помощник, затем загрузите полученный файл.")
+            st.code(v.path,language=None)
+            selected_upload=st.file_uploader("Загрузите выбранный Excel",type=["xls","xlsx"],key=f"manifest_file_{catalog_id}_{v.id}")
+            if selected_upload:
+                try:
+                    candidate=selected_upload.getvalue()
+                    verify_manifest_upload(v,selected_upload.name,candidate)
+                    if st.checkbox("Подтверждаю: это Excel именно по указанному пути",key=f"manifest_confirm_{v.id}_{hashlib.sha256(candidate).hexdigest()[:16]}"):
+                        preview_data=candidate
+                except ValueError as exc:
+                    st.error(str(exc))
+        else:
+            try:
+                preview_data = demo_workbook(v) if v.demo_recipe else v.read_data()
+            except Exception:
+                st.error("Этот Excel не удалось открыть. Выберите другой найденный файл.")
         if preview_data is not None:
             if v.simulation_marked or is_simulated_workbook(preview_data):
                 st.caption("Симуляция: реквизиты вымышлены, файл не предназначен для перевозки.")
@@ -524,6 +591,9 @@ if hit.missing and not browse:
 if entry.archived:
     st.warning("Внимание: выбран файл из архива или папки старых форм.")
 is_demo = entry.simulation_marked
+if entry.manifest_size is not None and (viewed_hit is None or viewed_hit.entry.id!=entry.id or preview_data is None):
+    st.info("Для заполнения загрузите и подтвердите именно выбранный Excel в разделе просмотра выше.")
+    st.stop()
 try:
     data = preview_data if viewed_hit is not None and viewed_hit.entry.id==entry.id and preview_data is not None else (demo_workbook(entry) if entry.demo_recipe else entry.read_data())
     is_demo = is_demo or is_simulated_workbook(data)
@@ -540,7 +610,7 @@ st.success(f"Шаблон: {template.variant} · Изменяемых полей
 
 # A second request can automatically select the same workbook. Never reuse
 # the first request's values, confirmations or downloaded result.
-prefix = hashlib.sha256(json.dumps([catalog_id, query, entry.id], ensure_ascii=False).encode()).hexdigest()[:20]
+prefix = hashlib.sha256(json.dumps([catalog_id, query, entry.id, hashlib.sha256(data).hexdigest() if entry.manifest_size is not None else ""], ensure_ascii=False).encode()).hexdigest()[:20]
 def new_document():
     for key in list(st.session_state.keys()):
         if key.startswith(("value_", "keep_", "crm_", "onec_", "manager_", "candidates_", "confirmed_")):
@@ -620,7 +690,7 @@ if errors:
 else:
     st.success("Все отмеченные поля заполнены или подтверждены.")
 st.caption("Неотмеченные ячейки, включая намеренно пустые данные водителя, не изменяются. В пилоте скачивание формирует .xlsx.")
-fingerprint = hashlib.sha256(json.dumps(["0.12", prefix, values, sorted(keep)], ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+fingerprint = hashlib.sha256(json.dumps(["0.13", prefix, values, sorted(keep)], ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 confirmed = st.checkbox("Проверила маршрут, реквизиты, новые значения и исходные поля, оставленные без изменений.",
                         key=f"confirmed_{prefix}_{fingerprint}")
 if st.button("Сформировать ТТН", type="primary", disabled=bool(errors) or not confirmed, use_container_width=True):

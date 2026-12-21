@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ТТН — каталог сетевой папки</title>
+<style>
+:root{color-scheme:light dark;font:16px/1.5 system-ui,sans-serif}
+body{max-width:760px;margin:40px auto;padding:0 20px;background:#edf1e9;color:#233c32}
+section{padding:22px;border:1px solid #becdc3;border-radius:14px;background:#fff;margin:16px 0}
+h1{font-size:30px;line-height:1.15}h2{font-size:20px;margin-top:0}
+button,.pick{display:inline-block;background:#29684d;border:0;border-radius:8px;color:#fff;padding:10px 16px;font:inherit;cursor:pointer}
+button:disabled{opacity:.55;cursor:not-allowed}
+textarea{width:100%;min-height:80px;padding:10px;font:inherit;box-sizing:border-box;border:1px solid #aebfb4;border-radius:8px}
+small,p{margin:8px 0}output{display:block;white-space:pre-wrap;overflow-wrap:anywhere;margin-top:12px}
+#choose{position:absolute;width:1px;height:1px;opacity:0}
+.pick:focus-within{outline:2px solid #5b946c;outline-offset:3px}
+@media(prefers-color-scheme:dark){body{background:#192620;color:#e8efe5}section{background:#26382f;border-color:#485c4e}button,.pick{background:#397d60}}
+</style>
+</head>
+<body>
+<h1>Каталог сетевой папки ТТН</h1>
+<p>Работает на этом компьютере. Содержимое Excel не загружается в интернет. Создаёт небольшой JSON из относительных путей и размеров файлов.</p>
+<section><h2>1. Выберите общую папку</h2>
+<p>В окне выбора папки вставьте сетевой путь из Проводника или перейдите через «Сеть». Не выбирайте отдельную компанию.</p>
+<label class="pick">Выбрать папку с ТТН <input type="file" id="choose" webkitdirectory multiple></label>
+<output id="summary" aria-live="polite">Папка не выбрана.</output>
+<button id="save" disabled>Скачать каталог JSON</button>
+<p><small>Загрузите JSON в ТТН-ассистент в режиме «Сетевая папка — каталог (JSON)». В JSON нет содержимого документов или абсолютного сетевого адреса, но есть названия и относительные пути.</small></p></section>
+<section><h2>2. Получите найденный Excel</h2>
+<p>После поиска в ассистенте скопируйте указанный относительный путь сюда. Этот помощник найдёт точный файл в выбранной папке и скачает копию без изменения оригинала.</p>
+<textarea id="path" placeholder="Общие ТТН/Контрагент/Название.xlsx"></textarea>
+<button id="get" disabled>Скачать выбранный Excel</button>
+<output id="status" aria-live="polite"></output>
+<p><small>Затем загрузите этот один Excel в ассистент. Если изменили папку или файлы, выберите папку заново и скачайте новый каталог. Не закрывайте это окно, пока пользуетесь каталогом.</small></p></section>
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+let files=new Map(), ready=false;
+const limit=25000, maxSize=16*1024*1024;
+function saveBlob(blob,name){
+ const a=document.createElement("a");
+ const url=URL.createObjectURL(blob);
+ a.href=url;a.download=name;document.body.appendChild(a);a.click();a.remove();
+ setTimeout(()=>URL.revokeObjectURL(url),2000);
+}
+$("choose").addEventListener("change",()=>{
+ files=new Map();ready=false;$("save").disabled=true;$("get").disabled=true;
+ $("status").textContent="";
+ let excluded=0, duplicates=0;
+ for(const f of $("choose").files){
+  const path=f.webkitRelativePath;
+  if(!path || !/\.(xls|xlsx)$/i.test(path) || path.split("/").some(s=>s.startsWith("~$")||s.startsWith(".")))continue;
+  if(f.size<1||f.size>maxSize||path.length>1024){excluded++;continue}
+  const key=path.toLowerCase();
+  if(files.has(key)){duplicates++;continue}
+  files.set(key,{path,size:f.size,file:f});
+ }
+ if(!files.size||files.size>limit||duplicates){
+   $("summary").textContent="Каталог не готов: "+files.size+" Excel, повторов "+duplicates+". Допустимо 1–25 000 уникальных Excel. Если файлов больше, выберите раздел.";
+   return;
+ }
+ $("summary").textContent="Найдено Excel: "+files.size+". Папок с Excel: "+new Set([...files.values()].map(x=>x.path.slice(0,x.path.lastIndexOf("/")))).size+". Пропущено пустых/слишком больших/с длинным путём: "+excluded+".";
+ ready=true;$("save").disabled=false;$("get").disabled=false;
+});
+$("save").addEventListener("click",()=>{
+ if(!ready)return;
+ const data=JSON.stringify({schema:"alena-ttn-catalog-v1",files:[...files.values()].map(({path,size})=>({path,size}))});
+ const blob=new Blob([data],{type:"application/json"});
+ if(blob.size>maxSize){$("summary").textContent="Каталог больше 16 МБ. Выберите меньший раздел.";return}
+ saveBlob(blob,"catalog_ttn.json");
+});
+$("get").addEventListener("click",()=>{
+ if(!ready)return;
+ const path=$("path").value.trim().replace(/\\/g,"/");
+ const f=files.get(path.toLowerCase());
+ if(!f){$("status").textContent="Точный путь не найден. Проверьте копирование и выбранную корневую папку.";return}
+ $("status").textContent="Скачивается: "+f.path;
+ saveBlob(f.file,f.file.name);
+});
+</script>
+</body></html>

@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from functools import cached_property
 import hashlib
 import io
+import json
 from pathlib import PurePosixPath
 import re
 import zipfile
@@ -17,6 +18,8 @@ MAX_FILE_BYTES = 16 * 1024 * 1024
 MAX_TOTAL_BYTES = 128 * 1024 * 1024
 MAX_ZIP_EXPANDED_BYTES = 1024 * 1024 * 1024
 MAX_ZIP_MEMBERS = 100_000
+MAX_MANIFEST_FILES = 25_000
+MAX_MANIFEST_BYTES = 16 * 1024 * 1024
 EXTENSIONS = {'.xls', '.xlsx'}
 SIMULATION_ARCHIVE_COMMENT = b'alena-ttn:simulated-catalog:v2'
 SIMULATION_CREATOR = b'ALENA_TTN_SIMULATION'
@@ -140,10 +143,11 @@ class Entry:
     serial: int = 0
     archive: ArchiveSource | None = field(default=None, repr=False, compare=False)
     member: str = ''
+    manifest_size: int | None = None
 
     @property
     def demo_recipe(self) -> bool:
-        return self.data is None and self.archive is None
+        return self.data is None and self.archive is None and self.manifest_size is None
 
     @cached_property
     def simulation_marked(self) -> bool:
@@ -164,6 +168,8 @@ class Entry:
             return self.data
         if self.archive is not None:
             return self.archive.read(self.member)
+        if self.manifest_size is not None:
+            raise ValueError("Это запись каталога. Загрузите выбранный Excel отдельно.")
         raise ValueError("Для учебной записи используйте генератор бланка.")
 
     @property
@@ -197,9 +203,50 @@ class Entry:
         elif self.archive is not None:
             h.update(self.archive.digest.encode())
             h.update(self.member.encode('utf-8'))
+        elif self.manifest_size is not None:
+            h.update(f'manifest:{self.manifest_size}'.encode())
         else:
             h.update(f'{self.route}:{self.variant}:{self.serial}'.encode())
         return h.hexdigest()[:20]
+
+
+def from_manifest(raw: bytes) -> list[Entry]:
+    """Read metadata only; never resolve paths on the cloud host."""
+    if not raw or len(raw)>MAX_MANIFEST_BYTES:
+        raise ValueError("JSON каталога пуст или больше 16 МБ.")
+    try:
+        payload=json.loads(raw)
+    except (ValueError,UnicodeError) as exc:
+        raise ValueError("Некорректный JSON каталога.") from exc
+    if not isinstance(payload,dict) or payload.get('schema')!='alena-ttn-catalog-v1' or not isinstance(payload.get('files'),list):
+        raise ValueError("Выберите JSON, созданный помощником сетевой папки.")
+    files=payload['files']
+    if not files or len(files)>MAX_MANIFEST_FILES:
+        raise ValueError("Каталог должен содержать от 1 до 25 000 файлов.")
+    seen=set()
+    entries=[]
+    for f in files:
+        if not isinstance(f,dict) or not isinstance(f.get('path'),str) or type(f.get('size')) is not int:
+            raise ValueError("Некорректная запись каталога.")
+        name=f['path']
+        if len(name)>1024 or any(ord(c)<32 for c in name):
+            raise ValueError("Недопустимый путь каталога.")
+        path=path_label(name)
+        if len(PurePosixPath(path).parts)<2 or not supported(path) or not 0<f['size']<=MAX_FILE_BYTES:
+            raise ValueError("Некорректный путь или размер Excel в каталоге.")
+        if path.casefold() in seen:
+            raise ValueError("В каталоге повторяются пути Excel.")
+        seen.add(path.casefold())
+        entries.append(Entry(path,manifest_size=f['size']))
+    return entries
+
+
+def verify_manifest_upload(entry: Entry, name: str, data: bytes) -> None:
+    if entry.manifest_size is None or name!=entry.name or len(data)!=entry.manifest_size:
+        raise ValueError("Имя или размер Excel не совпадает с каталогом. Выберите точный файл либо обновите JSON.")
+    # A name and size match is not proof of same path; user also confirms it.
+    if not data or len(data)>MAX_FILE_BYTES:
+        raise ValueError("Excel пуст или слишком большой.")
 
 
 def collect(items) -> tuple[list[Entry], list[str]]:
@@ -314,24 +361,57 @@ def _variant(words: set[str]) -> str:
 
 
 def route_query(query: str) -> str:
-    """Only for the confirmed RKHP rule: new supplier is not the old template.
-    Keep downstream explicit route/type constraints, including contradictions.
+    """Separate explicitly marked new consignor data from route selection.
+
+    RKHP keeps the confirmed workflow. For other destinations require an
+    explicit form type and a meaningful route before a labelled sender or
+    "от ООО/ИП/КФХ". Preserve conflicting constraints; never infer equivalence
+    of real workbooks merely because the sender was omitted.
     """
-    if re.search(r'\b(?:не|без|или|либо)\b', query, re.I):
+    if re.search(r'\b(?:не|без|или|либо|кроме)\b', query, re.I):
         return query
     clause = re.search(r'\b(?:грузоотправитель|поставщик|пункт погрузки|дата отгрузки)\s*[:—-]|\bот\s+(?=[а-яa-z])', query, re.I)
-    if clause and _route(set(tokens(query[:clause.start()]))) == 'rkhp':
-        head = query[:clause.start()].strip(' ,;:-')
-        tail = query[clause.start():]
-        head_words = set(tokens(head))
-        tail_words = set(tokens(tail))
-        for term in sorted((RKHP_WORDS | NUF_WORDS | TYPE_WORDS | {'утиные','фермы'}) & tail_words - head_words):
-            head += ' ' + term
-        # A second destination expressed explicitly must not vanish.
-        other = re.search(r'\b(?:на|в)\s+([^,;.]*)', tail, re.I)
-        if other and _route(set(tokens(other.group(1)))) != 'rkhp':
-            head += ' ' + other.group(1)
-        return head
+    if not clause:
+        return query
+    head = query[:clause.start()].strip(' ,;:-')
+    tail = query[clause.start():]
+    head_words=set(tokens(head))
+    known_rkhp = _route(head_words)=='rkhp'
+    marked_sender=bool(re.match(r'(?i)(?:грузоотправитель|поставщик)\s*[:—-]|от\s+(?:ооо|ип|кфх|ао|пао|зао)\b',tail))
+    route_words=head_words-STOP-TYPE_WORDS-GENERIC
+    explicit_old=bool(re.search(r'\b(?:старый|старого|исходный|исходного|предыдущий|прежний)\s+(?:файл|бланк|шаблон)',head,re.I))
+    if not known_rkhp and not (marked_sender and _variant(head_words) in ('ПРОВОЗ','декл СВС') and route_words and not explicit_old):
+        return query
+    tail_words=set(tokens(tail))
+    for term in sorted((RKHP_WORDS | {'нуф'} | TYPE_WORDS | {'утиные','фермы'}) & tail_words - head_words):
+        head += ' ' + term
+    # Explicit second destinations must not vanish. A vague "от" elsewhere
+    # (old file, date, supplier before route) is not stripped by this rule.
+    other = re.search(r'\b(?:на|в)\s+([^,;.]*)', tail, re.I)
+    if other and _route(set(tokens(other.group(1)))) != 'rkhp':
+        head += ' '+other.group(1)
+    return head
+
+
+def correction_query(query: str) -> str:
+    """Accept only explicit replacements with a complete new route and type.
+    Negations, alternatives, mixed clauses and uncertain replacements still
+    need confirmation. Do not turn a bare negative into a positive query.
+    """
+    # Whole-message patterns deliberately have clear old/new delimiters.
+    patterns=(r'^\s*(?:(?:ален[аё]?[а]?|лен)[, ]+)?не\s+(?:на|в)\s+(.+?),\s*а\s+(?:на|в)\s+(.+?)\s*[.!]?\s*$',
+              r'^\s*вместо\s+(.+?)\s+[—–-]\s+(?:на|в)\s+(.+?)\s*[.!]?\s*$')
+    if re.search(r'\b(?:или|либо|кроме|без)\b',query,re.I):
+        return query
+    for pattern in patterns:
+        m=re.fullmatch(pattern,query,re.I|re.S)
+        if not m:
+            continue
+        old,new=m.groups()
+        if re.search(r'\b(?:не|вместо|а)\b',old+' '+new,re.I):
+            return query
+        if _variant(set(tokens(new))) in ('ПРОВОЗ','декл СВС') and set(tokens(new))-STOP-TYPE_WORDS-GENERIC:
+            return new
     return query
 
 
@@ -345,7 +425,7 @@ class Intent:
 
 def interpret(query: str) -> Intent:
     # A routine reminder is not a negative route constraint.
-    clean = re.sub(r'\bне\s+(?:забудь|забудьте|забывай|забывайте)\b', '', query, flags=re.I)
+    clean = re.sub(r'\bне\s+(?:забудь|забудьте|забывай|забывайте)\b', '', correction_query(query), flags=re.I)
     filtered = route_query(clean)
     # "на диаметр" is a speech transcription of Деметра in this TTN workflow,
     # only in this explicit destination context, not a global word synonym.
