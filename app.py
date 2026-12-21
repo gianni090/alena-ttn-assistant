@@ -11,7 +11,7 @@ from access import is_configured, verify_password, access_version
 from ai import PROVIDERS, extract, check_connection
 from benchmark import run_benchmark, CASES
 from ttn import generate, inspect_template, validate, format_field_value
-from catalog import collect, from_zip, search, content_text, Hit
+from catalog import collect, from_zip, search, content_text, auto_choice, route_query, Hit
 from demo_catalog import demo_entries, demo_workbook, demo_zip
 
 st.set_page_config(page_title="ТТН | Алёна", page_icon="📄", layout="wide")
@@ -62,7 +62,7 @@ access_id = access_version(access_password)
 if st.session_state.get("access_verified") != access_id:
     with st.container(border=True, key="login_card"):
         st.title("Рабочий помощник Алёны")
-        st.caption("Вход в рабочее пространство подготовки ТТН · каталог 0.7")
+        st.caption("Вход в рабочее пространство подготовки ТТН · каталог 0.8")
         with st.form("login", clear_on_submit=True, border=False):
             entered = st.text_input("Пароль доступа", type="password")
             submit = st.form_submit_button("Войти", type="primary", use_container_width=True)
@@ -77,7 +77,7 @@ if st.session_state.get("access_verified") != access_id:
 
 with st.sidebar:
     st.markdown("## ТТН-помощник")
-    st.caption("Рабочий каталог Алёны · 0.7")
+    st.caption("Рабочий каталог Алёны · 0.8")
     st.divider()
     st.header("Настройки ИИ")
     provider = st.selectbox("Режим", ["Без ИИ"] + list(PROVIDERS))
@@ -118,7 +118,7 @@ with st.sidebar:
 
 with st.container(border=True, key="workspace_header"):
     st.title("Подготовка ТТН")
-    st.caption("Найдите бланк по сообщению менеджера, проверьте данные и скачайте готовую копию.")
+    st.caption("Вставьте сообщение менеджера — приложение подберёт бланк, а вы проверите данные и скачаете копию.")
 
 with st.expander("Проверка качества ИИ на учебных примерах"):
     st.caption("Три сценария на полностью вымышленных данных: полная заявка, пропущенные реквизиты и противоречия. Не отправляет рабочие Excel или введённые данные.")
@@ -145,7 +145,7 @@ with st.expander("Проверка качества ИИ на учебных п�
             st.dataframe(rows, hide_index=True, use_container_width=True)
         st.caption("Выбирайте модели без ложных реквизитов; сравнивайте точность и время только при завершённых тестах.")
 
-st.subheader("1. Поиск шаблона")
+st.subheader("1. Автоматический подбор шаблона")
 with st.container(border=True, key="catalog_source_panel"):
     source = st.radio("Источник шаблонов", ["Учебная папка (224 Excel)", "Рабочая папка целиком", "ZIP с вложенными папками", "Отдельные Excel"], horizontal=True)
     entries = []
@@ -171,7 +171,7 @@ with st.container(border=True, key="catalog_source_panel"):
             except Exception as exc:
                 st.error(str(exc)); st.stop()
     elif source == "ZIP с вложенными папками":
-        st.caption("Создайте ZIP общей папки. Приложение прочитает Excel и их относительные пути, не распаковывая архив на диск.")
+        st.caption("Загрузите ZIP общей папки. Приложение составит каталог по названиям и путям (до 10 000 Excel), а откроет только выбранный бланк. ZIP до 128 МБ.")
         archive = st.file_uploader("Загрузите ZIP папки", type=["zip"], max_upload_size=128, key="folder_zip")
         if archive:
             try:
@@ -210,7 +210,9 @@ if source != "Учебная папка (224 Excel)":
     st.caption("Каталог существует только в текущем сеансе. После закрытия сайта или изменения файлов выберите папку заново. Поиск бесплатный; AI API не вызывается.")
     with st.expander("Дополнительно: поиск по содержимому Excel"):
         st.caption("По умолчанию поиск быстрый: название и путь. Если реквизиты есть только внутри файла, можно прочитать текст ячеек всей папки один раз за сеанс (до 5 листов и 220 строк на лист).")
-        if st.button("Индексировать текст Excel"):
+        if len(entries) > 500:
+            st.caption("Для большого каталога поиск по путям работает сразу. Индексация текста ограничена 500 файлами за сеанс; при необходимости загрузите меньший ZIP нужного раздела.")
+        if st.button("Индексировать текст Excel", disabled=len(entries) > 500):
             index, failed = {}, []
             progress = st.progress(0, text="Читаем файлы…")
             for i, e in enumerate(entries):
@@ -239,26 +241,46 @@ if browse or (len(entries) == 1 and not query):
 else:
     hits = search(entries, query, contents=contents, include_archived=include_old)
 if not hits:
+    st.session_state.pop("active_preparation", None)
     if query.strip():
         st.warning("Подходящих шаблонов не найдено. Проверьте получателя, маршрут, тип или включите поиск по содержимому. При противоречии уточните задание; чужие маршруты не подставляются.")
     else:
         st.info("Введите запрос менеджера. Например: «Алён, сделай ТТН на РКХП» или «НУФ Миллерово декл СВС».")
     st.stop()
 
+choice, reason = auto_choice(hits, query, contents=contents) if not browse else (None, "")
 if not browse and query.strip():
-    st.success(f"Найдено подходящих документов: {len(hits)} из {len(entries)}")
-    if any(h.route_rule for h in hits):
-        st.caption("Применено подтверждённое Алёной соответствие: РКХП → Деметра Трейдинг. Выберите актуальный бланк нужного маршрута.")
-    if len(hits)>1 and hits[0].score==hits[1].score and len(hits[0].matched)==len(hits[1].matched):
-        st.info("Несколько бланков одинаково подходят по запросу. Не выбираем другой маршрут автоматически; подтвердите предложенный файл.")
+    st.caption(f"Найдено подходящих документов: {len(hits)} из {len(entries)}")
+    if route_query(query) != query:
+        st.caption("Указанный грузоотправитель — данные новой ТТН, а не название старого шаблона. Исходное сообщение сохранено для извлечения сведений.")
 else:
     st.caption(f"Доступно для выбора: {len(hits)} Excel.")
 selection_key = hashlib.sha256(json.dumps([catalog_id,query,include_old,browse,[h.entry.id for h in hits]],ensure_ascii=False).encode()).hexdigest()[:16]
 with st.container(border=True, key="selected_template_panel"):
-    selected = st.selectbox("Выберите найденный документ", range(len(hits)), format_func=lambda i: f"{hits[i].entry.name} — {hits[i].entry.folder}", key=f"pick_{selection_key}")
-    hit = hits[selected]
-    entry = hit.entry
-    st.caption("Путь: " + entry.path)
+    if choice is not None:
+        st.success(f"Шаблон подобран автоматически: {choice.entry.name}")
+        st.caption(f"{choice.entry.folder} · {reason}")
+        with st.expander("Посмотреть или заменить выбранный шаблон"):
+            selected = st.selectbox("Другой файл (необязательно)", range(len(hits)), index=None,
+                                     placeholder="Оставить автоматически подобранный",
+                                     format_func=lambda i: f"{hits[i].entry.name} — {hits[i].entry.folder}",
+                                     key=f"override_{selection_key}")
+        hit = choice if selected is None else hits[selected]
+        if selected is not None:
+            st.info(f"Выбран вручную: {hit.entry.name}")
+    elif len(hits) == 1 and not query.strip() and not hits[0].entry.archived:
+        hit = hits[0]
+        st.success(f"Единственный загруженный шаблон: {hit.entry.name}")
+    else:
+        if reason:
+            st.warning(reason)
+        if not browse:
+            st.caption("Уточните сообщение сверху, чтобы приложение само выбрало бланк. Если вы точно знаете нужный вариант, можно подтвердить вручную.")
+        selected = st.selectbox("Подтвердите подходящий документ", range(len(hits)), index=None,
+                                placeholder="Выберите вариант только при неоднозначности",
+                                format_func=lambda i: f"{hits[i].entry.name} — {hits[i].entry.folder}",
+                                key=f"pick_{selection_key}")
+        hit = hits[selected] if selected is not None else None
     with st.expander("Результаты поиска и расположение", expanded=False):
         shown = hits[:40]
         rows = [{"Файл":h.entry.name,"Папка":h.entry.folder,"Совпало":", ".join(h.matched) or "—","Не найдено":", ".join(h.missing) or "—"} for h in shown]
@@ -267,14 +289,19 @@ with st.container(border=True, key="selected_template_panel"):
             column_config={"Файл":st.column_config.TextColumn("Файл",width="medium"),"Папка":st.column_config.TextColumn("Папка",width="large"),"Совпало":st.column_config.TextColumn("Совпало",width="medium"),"Не найдено":st.column_config.TextColumn("Не найдено",width="medium")},
             height=min(350, 42+35*len(shown)))
         if len(hits)>40:
-            st.caption(f"Первые 40 из {len(hits)}. Все результаты доступны в списке выше; сузьте запрос при необходимости.")
+            st.caption(f"Первые 40 из {len(hits)}. Сузьте запрос при необходимости.")
+    if hit is None:
+        st.session_state.pop("active_preparation", None)
+        st.stop()
+    entry = hit.entry
+    st.caption("Путь: " + entry.path)
 if hit.missing and not browse:
     st.warning("Не все слова найдены: " + ", ".join(hit.missing) + ". Проверьте, что это действительно нужный шаблон.")
 if entry.archived:
     st.warning("Внимание: выбран файл из архива или папки старых форм.")
-is_demo = entry.data is None or 'учебная папка' in entry.path.casefold() or 'учебный' in entry.name.casefold()
+is_demo = entry.demo_recipe or 'учебная папка' in entry.path.casefold() or 'учебный' in entry.name.casefold()
 try:
-    data = entry.data if entry.data is not None else demo_workbook(entry)
+    data = demo_workbook(entry) if entry.demo_recipe else entry.read_data()
     template = inspect_template(entry.name,data)
 except Exception as exc:
     st.error(f"Не удалось прочитать выбранный Excel: {exc}"); st.stop()
@@ -288,12 +315,18 @@ if not template.fields:
     st.stop()
 st.success(f"Шаблон: {template.variant} · Изменяемых полей: {len(template.fields)}")
 
-prefix = entry.id
+# A second request can automatically select the same workbook. Never reuse
+# the first request's values, confirmations or downloaded result.
+prefix = hashlib.sha256(json.dumps([catalog_id, query, entry.id], ensure_ascii=False).encode()).hexdigest()[:20]
 def new_document():
     for key in list(st.session_state.keys()):
-        if prefix in key and key.startswith(("value_", "keep_", "crm_", "onec_", "manager_", "candidates_", "confirmed_")):
+        if key.startswith(("value_", "keep_", "crm_", "onec_", "manager_", "candidates_", "confirmed_")):
             del st.session_state[key]
     st.session_state.pop("generated", None)
+
+if st.session_state.get("active_preparation") != prefix:
+    new_document()
+    st.session_state["active_preparation"] = prefix
 
 st.button("Очистить поля для новой ТТН", on_click=new_document)
 st.divider()
@@ -364,7 +397,7 @@ if errors:
 else:
     st.success("Все отмеченные поля заполнены или подтверждены.")
 st.caption("Неотмеченные ячейки, включая намеренно пустые данные водителя, не изменяются. В пилоте скачивание формирует .xlsx.")
-fingerprint = hashlib.sha256(json.dumps(["0.7", prefix, values, sorted(keep)], ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+fingerprint = hashlib.sha256(json.dumps(["0.8", prefix, values, sorted(keep)], ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 confirmed = st.checkbox("Проверила маршрут, реквизиты, новые значения и исходные поля, оставленные без изменений.",
                         key=f"confirmed_{prefix}_{fingerprint}")
 if st.button("Сформировать ТТН", type="primary", disabled=bool(errors) or not confirmed, use_container_width=True):

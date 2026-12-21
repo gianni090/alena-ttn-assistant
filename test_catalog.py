@@ -2,8 +2,9 @@ import io
 import re
 import unittest
 import zipfile
+from unittest.mock import patch
 from demo_catalog import demo_entries, demo_workbook, demo_zip
-from catalog import Entry, search, collect, from_zip, content_text
+from catalog import Entry, search, collect, from_zip, content_text, auto_choice, route_query
 from ttn import inspect_template, generate
 from openpyxl import load_workbook
 from openpyxl.cell.rich_text import CellRichText, TextBlock
@@ -89,6 +90,70 @@ class TestCatalog(unittest.TestCase):
                     self.assertEqual(str(value),str(original['стр1'][addr].value).replace('+7 (000) 000-00-01','+7 (000) 000-00-02'))
                     self.assertTrue(any(isinstance(run,TextBlock) and run.text=='+7 (000) 000-00-02' and run.font.color.rgb[-6:]=='FF0000' for run in value))
             b.close(); original.close()
+
+    def test_auto_rkhp_from_realistic_manager_message(self):
+        for entries in (self.entries, from_zip(demo_zip())[0]):
+            q = 'Алён, сделай ТТН на РКХП от ООО Степной'
+            hits=search(entries,q)
+            self.assertEqual(len(hits),12)
+            selected,reason=auto_choice(hits,q)
+            self.assertIsNotNone(selected)
+            self.assertIn('Деметра Трейдинг', selected.entry.folder)
+            self.assertIn('Правило Алёны',reason)
+            if selected.entry.demo_recipe:
+                t=inspect_template(selected.entry.name,demo_workbook(selected.entry))
+            else:
+                t=inspect_template(selected.entry.name,selected.entry.read_data())
+            self.assertEqual(t.variant,'ПРОВОЗ')
+            self.assertEqual(len(t.fields),6)
+
+    def test_auto_blocks_ambiguity_or_weak_match(self):
+        def choose(entries,q):
+            return auto_choice(search(entries,q),q)[0]
+        self.assertIsNone(choose(self.entries,'НУФ Миллерово'))
+        self.assertIsNone(choose(self.entries,'РКХП декл СВС'))
+        self.assertIsNone(choose(self.entries,'РКХП НУФ'))
+        self.assertIsNone(choose(self.entries,'РКХП неизвестная организация'))
+        self.assertIsNone(choose(self.entries,'РКХП не ПРОВОЗ'))
+        self.assertIsNone(choose([self.entries[0]],'ПРОВОЗ'))
+        self.assertIsNone(choose(self.entries,'РКХП от ООО Степной декл СВС'))
+        self.assertIsNotNone(choose(self.entries,'НУФ Миллерово ПРОВОЗ'))
+        self.assertIsNone(choose([Entry('Рабочая/Деметра Трейдинг/1 ПРОВОЗ.xlsx',b'x'),
+                                  Entry('Рабочая/Деметра Трейдинг/2 декл СВС.xlsx',b'y')],'РКХП'))
+        self.assertIsNone(choose([Entry('Рабочая/Деметра Трейдинг/А/1.xlsx',b'x'),
+                                  Entry('Рабочая/Деметра Трейдинг/Б/2.xlsx',b'y')],'РКХП'))
+
+    def test_large_zip_lazy_lookup_and_explicit_rkhp_folder(self):
+        example=demo_workbook(self.entries[0]); buf=io.BytesIO()
+        with zipfile.ZipFile(buf,'w',zipfile.ZIP_DEFLATED) as z:
+            for i in range(1000):
+                z.writestr(f'Общие ТТН/Деметра Трейдинг/ТТН {i:04d} ПРОВОЗ.xlsx',b'other')
+            for i in range(50):
+                z.writestr(f'Общие ТТН/Деметра Трейдинг/РКХП/ТТН {i:04d} ПРОВОЗ.xlsx',example if i==0 else b'demo')
+            for i in range(3000):
+                z.writestr(f'Общие ТТН/Контрагент {i//100}/ТТН {i:04d}.xlsx',b'other')
+        # Catalog construction/search must not decompress a single Excel.
+        with patch.object(zipfile.ZipFile,'open',side_effect=AssertionError('unexpected Excel read')):
+            entries,issues=from_zip(buf.getvalue())
+            self.assertEqual(len(entries),4050);self.assertFalse(issues)
+            hits=search(entries,'Сделай ТТН на РКХП')
+            self.assertEqual(len(hits),1050)
+            choice,reason=auto_choice(hits,'Сделай ТТН на РКХП')
+            self.assertIsNotNone(choice)
+            self.assertTrue(choice.entry.folder.endswith('/РКХП'))
+            self.assertFalse(choice.entry.demo_recipe)
+            self.assertIsNone(choice.entry.data)
+        self.assertEqual(choice.entry.read_data(),example)
+        t=inspect_template(choice.entry.name, choice.entry.read_data())
+        self.assertEqual(len(t.fields),6)
+
+    def test_duplicate_zip_path_rejected(self):
+        b=io.BytesIO()
+        with zipfile.ZipFile(b,'w') as z:
+            z.writestr('folder/A.xlsx',b'a')
+            z.writestr('folder/a.xlsx',b'b')
+        with self.assertRaises(ValueError):
+            from_zip(b.getvalue())
 
     def test_sanitized_full_forms(self):
         for variant in ('ПРОВОЗ','декл СВС'):
