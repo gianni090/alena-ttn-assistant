@@ -7,6 +7,7 @@ from pathlib import Path
 
 import streamlit as st
 
+from access import is_configured, verify_password, access_version
 from ai import PROVIDERS, extract
 from benchmark import run_benchmark, CASES
 from ttn import generate, inspect_template, rank_templates, validate
@@ -30,7 +31,34 @@ def get_secret(name: str) -> str:
     except Exception:
         return ""
 
+# Access must be checked before file uploads, model selection or API calls.
+# This is a shared-password pilot gate, not a replacement for corporate SSO.
+access_password = get_secret("APP_ACCESS_PASSWORD")
+if not is_configured(access_password):
+    st.title("Рабочий помощник Алёны")
+    st.warning("Приложение закрыто. Администратор должен задать APP_ACCESS_PASSWORD в Secrets (не менее 12 символов).")
+    st.stop()
+
+access_id = access_version(access_password)
+if st.session_state.get("access_verified") != access_id:
+    st.title("Рабочий помощник Алёны")
+    st.caption("Вход в рабочее пространство подготовки ТТН")
+    with st.form("login", clear_on_submit=True):
+        entered = st.text_input("Пароль доступа", type="password")
+        submit = st.form_submit_button("Войти", type="primary")
+    if submit:
+        if verify_password(entered, access_password):
+            st.session_state["access_verified"] = access_id
+            st.rerun()
+        else:
+            st.error("Неверный пароль.")
+    st.stop()
+
 with st.sidebar:
+    if st.button("Выйти из приложения"):
+        for key in list(st.session_state.keys()):
+            del st.session_state[key]
+        st.rerun()
     st.header("Настройки ИИ")
     provider = st.selectbox("Режим", ["Без ИИ"] + list(PROVIDERS))
     if provider != "Без ИИ":
