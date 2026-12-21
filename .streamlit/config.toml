@@ -1,9 +1,67 @@
+# Native Streamlit light and dark themes; switched from the application menu.
 [theme]
-primaryColor = "#15796B"
-backgroundColor = "#FFFFFF"
-secondaryBackgroundColor = "#F3F7F6"
-textColor = "#172E31"
 font = "sans serif"
+baseFontSize = 15
+baseRadius = "0.7rem"
+buttonRadius = "0.55rem"
+headingFontSizes = ["2.15rem", "1.45rem", "1.15rem"]
+headingFontWeights = [650, 650, 600]
+metricValueFontSize = "1.8rem"
+metricValueFontWeight = 650
+showSidebarBorder = true
+showWidgetBorder = true
+
+[theme.light]
+primaryColor = "#28694F"
+backgroundColor = "#F4F1E9"
+secondaryBackgroundColor = "#E7ECE3"
+textColor = "#243B32"
+linkColor = "#255F49"
+borderColor = "#CBD4C8"
+dataframeBorderColor = "#D0D9CF"
+dataframeHeaderBackgroundColor = "#DEE7DC"
+dataframeHeaderTextColor = "#30483D"
+greenColor = "#2E7753"
+greenBackgroundColor = "#DFEDE0"
+greenTextColor = "#24583B"
+yellowColor = "#9A6B1F"
+yellowBackgroundColor = "#F2E9D1"
+yellowTextColor = "#705016"
+blueColor = "#376D83"
+blueBackgroundColor = "#E2EBEC"
+blueTextColor = "#305566"
+
+[theme.light.sidebar]
+backgroundColor = "#E1E9DD"
+secondaryBackgroundColor = "#F0F2E8"
+textColor = "#243B32"
+borderColor = "#BFCDBF"
+
+[theme.dark]
+primaryColor = "#397D60"
+backgroundColor = "#192620"
+secondaryBackgroundColor = "#27382F"
+textColor = "#E8EFE5"
+linkColor = "#A4D9BD"
+borderColor = "#455A4D"
+dataframeBorderColor = "#3C5146"
+dataframeHeaderBackgroundColor = "#30453A"
+dataframeHeaderTextColor = "#DCE9DF"
+greenColor = "#7EC09B"
+greenBackgroundColor = "#294536"
+greenTextColor = "#AFDCC0"
+yellowColor = "#D9B565"
+yellowBackgroundColor = "#453D2B"
+yellowTextColor = "#EAD49C"
+blueColor = "#8CB8CB"
+blueBackgroundColor = "#263B42"
+blueTextColor = "#B4D6E3"
+
+[theme.dark.sidebar]
+backgroundColor = "#213129"
+secondaryBackgroundColor = "#2E4236"
+textColor = "#E8EFE5"
+borderColor = "#40584B"
 
 [server]
 maxUploadSize = 16

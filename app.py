@@ -17,11 +17,28 @@ from demo_catalog import demo_entries, demo_workbook, demo_zip
 st.set_page_config(page_title="ТТН | Алёна", page_icon="📄", layout="wide")
 st.markdown("""
 <style>
-.block-container {max-width: 1160px; padding-top: 2rem; padding-bottom: 3rem;}
+.block-container {max-width: 1180px; padding-top: 1.4rem; padding-bottom: 3rem;}
 h1,h2,h3 {letter-spacing: -.025em;}
-[data-testid="stFileUploaderDropzone"] {border: 1px dashed #9ca3af; border-radius: 12px;}
-[data-testid="stSidebar"] {border-right: 1px solid #e4e9e9;}
-[data-testid="stMetric"] {background: #f3f7f6; padding: 14px; border-radius: 10px;}
+.st-key-workspace_header, .st-key-login_card {
+    background: color-mix(in srgb, currentColor 4%, transparent);
+    border-radius: 0.9rem;
+}
+.st-key-workspace_header {border-left: 4px solid #6A9E7C;}
+.st-key-workspace_header h1 {margin-bottom: 0; padding-bottom: 0.1rem;}
+.st-key-login_card {max-width: 540px; margin: min(8vh, 4.5rem) auto 0;}
+.st-key-login_card h1 {font-size: 1.85rem;}
+[data-testid="stFileUploaderDropzone"] {
+    border: 1px dashed color-mix(in srgb, currentColor 30%, transparent);
+    border-radius: 0.75rem;
+}
+[data-testid="stMetric"] {padding: 0.8rem 1rem;}
+[data-testid="stMetricValue"] {font-variant-numeric: tabular-nums;}
+[data-testid="stCaptionContainer"] {line-height: 1.48;}
+[data-testid="stSidebar"] h2 {font-size: 1.08rem;}
+@media (max-width: 650px) {
+    .block-container {padding: 1rem 1rem 2rem;}
+    .st-key-login_card {margin: 1rem auto 0;}
+}
 </style>
 """, unsafe_allow_html=True)
 
@@ -43,24 +60,25 @@ if not is_configured(access_password):
 
 access_id = access_version(access_password)
 if st.session_state.get("access_verified") != access_id:
-    st.title("Рабочий помощник Алёны")
-    st.caption("Вход в рабочее пространство подготовки ТТН · каталог 0.2")
-    with st.form("login", clear_on_submit=True):
-        entered = st.text_input("Пароль доступа", type="password")
-        submit = st.form_submit_button("Войти", type="primary")
-    if submit:
-        if verify_password(entered, access_password):
-            st.session_state["access_verified"] = access_id
-            st.rerun()
-        else:
-            st.error("Неверный пароль.")
+    with st.container(border=True, key="login_card"):
+        st.title("Рабочий помощник Алёны")
+        st.caption("Вход в рабочее пространство подготовки ТТН · каталог 0.3")
+        with st.form("login", clear_on_submit=True, border=False):
+            entered = st.text_input("Пароль доступа", type="password")
+            submit = st.form_submit_button("Войти", type="primary", use_container_width=True)
+        if submit:
+            if verify_password(entered, access_password):
+                st.session_state["access_verified"] = access_id
+                st.rerun()
+            else:
+                st.error("Неверный пароль.")
+        st.caption("Оформление: меню ⋮ вверху справа → Light / Dark / System.")
     st.stop()
 
 with st.sidebar:
-    if st.button("Выйти из приложения"):
-        for key in list(st.session_state.keys()):
-            del st.session_state[key]
-        st.rerun()
+    st.markdown("## ТТН-помощник")
+    st.caption("Рабочий каталог Алёны · 0.3")
+    st.divider()
     st.header("Настройки ИИ")
     provider = st.selectbox("Режим", ["Без ИИ"] + list(PROVIDERS))
     if provider != "Без ИИ":
@@ -78,11 +96,18 @@ with st.sidebar:
         api_key = ""
         st.caption("Поиск, заполнение и скачивание работают без API-ключа.")
     st.divider()
-    st.caption("Рабочие шаблоны загружаются в текущий сеанс; приложение не сохраняет их в GitHub.")
-    st.caption("Пилотная версия 0.2 · Каталог ТТН")
+    st.header("Оформление")
+    st.caption("Переключите тему в меню ⋮ вверху справа: Light (светлая), Dark (тёмная) или System (как в системе).")
+    st.divider()
+    st.caption("Файлы хранятся в текущем сеансе и не сохраняются в GitHub.")
+    if st.button("Выйти из приложения", use_container_width=True):
+        for key in list(st.session_state.keys()):
+            del st.session_state[key]
+        st.rerun()
 
-st.title("Подготовка ТТН")
-st.caption("Найдите шаблон во всей папке по сообщению менеджера, заполните нужные поля и скачайте копию.")
+with st.container(border=True, key="workspace_header"):
+    st.title("Подготовка ТТН")
+    st.caption("Найдите бланк по сообщению менеджера, проверьте данные и скачайте готовую копию.")
 
 with st.expander("Проверка качества ИИ на учебных примерах"):
     st.caption("Три сценария на полностью вымышленных данных: полная заявка, пропущенные реквизиты и противоречия. Не отправляет рабочие Excel или введённые данные.")
@@ -109,52 +134,53 @@ with st.expander("Проверка качества ИИ на учебных п�
             st.dataframe(rows, hide_index=True, use_container_width=True)
         st.caption("Выбирайте модели без ложных реквизитов; сравнивайте точность и время только при завершённых тестах.")
 
-st.subheader("1. Найдите шаблон во всей папке")
-source = st.radio("Источник шаблонов", ["Учебная папка (224 Excel)", "Рабочая папка целиком", "ZIP с вложенными папками", "Отдельные Excel"], horizontal=True)
-entries = []
-issues = []
-if source == "Учебная папка (224 Excel)":
-    entries = demo_entries()
-    st.info("Учебная симуляция: 224 вымышленных бланка, в том числе 12 в папке «Деметра Трейдинг». Реальных реквизитов нет. Файлы не предназначены для перевозки.")
-    with st.expander("Посмотреть и скачать учебную папку"):
-        st.caption("Здесь можно проверить загрузку той же структуры с компьютера. Распакуйте ZIP и выберите общую папку целиком.")
-        if st.button("Подготовить ZIP с 224 учебными Excel"):
-            with st.spinner("Создаём учебные файлы…"):
-                st.session_state["demo_zip"] = demo_zip()
-        if "demo_zip" in st.session_state:
-            st.download_button("Скачать учебную папку (.zip)", st.session_state["demo_zip"], file_name="УЧЕБНАЯ_папка_ТТН.zip", mime="application/zip")
-elif source == "Рабочая папка целиком":
-    st.caption("Выберите корневую папку «Общие ТТН», а не конкретный файл. Excel из вложенных папок попадут в каталог автоматически. Путь сохраняется относительно выбранной папки. Excel загружаются на сервер приложения для текущего сеанса, не в GitHub.")
-    uploads = st.file_uploader("Выберите папку с ТТН", type=["xls", "xlsx"], accept_multiple_files="directory", key="folder_upload")
-    if uploads:
-        try:
-            entries, issues = collect((f.name, f.getvalue()) for f in uploads)
-            if entries and all('/' not in e.path for e in entries):
-                st.warning("Браузер не передал вложенные пути. Для поиска по папкам загрузите ZIP целой структуры.")
-        except Exception as exc:
-            st.error(str(exc)); st.stop()
-elif source == "ZIP с вложенными папками":
-    st.caption("Создайте ZIP общей папки. Приложение прочитает Excel и их относительные пути, не распаковывая архив на диск.")
-    archive = st.file_uploader("Загрузите ZIP папки", type=["zip"], max_upload_size=128, key="folder_zip")
-    if archive:
-        try:
-            raw = archive.getvalue()
-            digest = hashlib.sha256(raw).hexdigest()
-            stored = st.session_state.get("zip_catalog")
-            if not stored or stored[0] != digest:
-                entries, issues = from_zip(raw)
-                st.session_state["zip_catalog"] = (digest, entries, issues)
-            else:
-                _, entries, issues = stored
-        except Exception as exc:
-            st.error(f"Не удалось прочитать ZIP: {exc}"); st.stop()
-else:
-    uploads = st.file_uploader("Загрузите Excel из рабочей папки", type=["xls", "xlsx"], accept_multiple_files=True, key="single_uploads")
-    if uploads:
-        try:
-            entries, issues = collect((f.name, f.getvalue()) for f in uploads)
-        except Exception as exc:
-            st.error(str(exc)); st.stop()
+st.subheader("1. Поиск шаблона")
+with st.container(border=True, key="catalog_source_panel"):
+    source = st.radio("Источник шаблонов", ["Учебная папка (224 Excel)", "Рабочая папка целиком", "ZIP с вложенными папками", "Отдельные Excel"], horizontal=True)
+    entries = []
+    issues = []
+    if source == "Учебная папка (224 Excel)":
+        entries = demo_entries()
+        st.info("Учебная симуляция: 224 вымышленных бланка, в том числе 12 в папке «Деметра Трейдинг». Реальных реквизитов нет. Файлы не предназначены для перевозки.")
+        with st.expander("Посмотреть и скачать учебную папку"):
+            st.caption("Здесь можно проверить загрузку той же структуры с компьютера. Распакуйте ZIP и выберите общую папку целиком.")
+            if st.button("Подготовить ZIP с 224 учебными Excel"):
+                with st.spinner("Создаём учебные файлы…"):
+                    st.session_state["demo_zip"] = demo_zip()
+            if "demo_zip" in st.session_state:
+                st.download_button("Скачать учебную папку (.zip)", st.session_state["demo_zip"], file_name="УЧЕБНАЯ_папка_ТТН.zip", mime="application/zip")
+    elif source == "Рабочая папка целиком":
+        st.caption("Выберите корневую папку «Общие ТТН», а не конкретный файл. Excel из вложенных папок попадут в каталог автоматически. Путь сохраняется относительно выбранной папки. Excel загружаются на сервер приложения для текущего сеанса, не в GitHub.")
+        uploads = st.file_uploader("Выберите папку с ТТН", type=["xls", "xlsx"], accept_multiple_files="directory", key="folder_upload")
+        if uploads:
+            try:
+                entries, issues = collect((f.name, f.getvalue()) for f in uploads)
+                if entries and all('/' not in e.path for e in entries):
+                    st.warning("Браузер не передал вложенные пути. Для поиска по папкам загрузите ZIP целой структуры.")
+            except Exception as exc:
+                st.error(str(exc)); st.stop()
+    elif source == "ZIP с вложенными папками":
+        st.caption("Создайте ZIP общей папки. Приложение прочитает Excel и их относительные пути, не распаковывая архив на диск.")
+        archive = st.file_uploader("Загрузите ZIP папки", type=["zip"], max_upload_size=128, key="folder_zip")
+        if archive:
+            try:
+                raw = archive.getvalue()
+                digest = hashlib.sha256(raw).hexdigest()
+                stored = st.session_state.get("zip_catalog")
+                if not stored or stored[0] != digest:
+                    entries, issues = from_zip(raw)
+                    st.session_state["zip_catalog"] = (digest, entries, issues)
+                else:
+                    _, entries, issues = stored
+            except Exception as exc:
+                st.error(f"Не удалось прочитать ZIP: {exc}"); st.stop()
+    else:
+        uploads = st.file_uploader("Загрузите Excel из рабочей папки", type=["xls", "xlsx"], accept_multiple_files=True, key="single_uploads")
+        if uploads:
+            try:
+                entries, issues = collect((f.name, f.getvalue()) for f in uploads)
+            except Exception as exc:
+                st.error(str(exc)); st.stop()
 for issue in issues[:8]:
     st.warning(issue)
 if not entries:
@@ -167,8 +193,8 @@ if st.session_state.get("active_catalog_id") != catalog_id:
     st.session_state.pop("content_index", None)
 folders = len({e.folder for e in entries})
 col_a, col_b = st.columns(2)
-col_a.metric("Excel в каталоге", len(entries))
-col_b.metric("Папок с Excel", folders)
+col_a.metric("Excel в каталоге",len(entries),border=True)
+col_b.metric("Папок с Excel",folders,border=True)
 if source != "Учебная папка (224 Excel)":
     st.caption("Каталог существует только в текущем сеансе. После закрытия сайта или изменения файлов выберите папку заново. Поиск бесплатный; AI API не вызывается.")
     with st.expander("Дополнительно: поиск по содержимому Excel"):
@@ -191,9 +217,11 @@ if source != "Учебная папка (224 Excel)":
                 st.warning(f"Не прочитано: {len(saved[2])}. Поиск по пути для этих документов доступен.")
 saved = st.session_state.get("content_index")
 contents = saved[1] if saved and saved[0] == catalog_id else None
-query = st.text_input("Сообщение менеджера или ключевые слова", placeholder="Алён, сделай ТТН на РКХП", key=f"search_{catalog_id}")
-include_old = st.checkbox("Включить архив и старые формы", value=False, key=f"old_{catalog_id}")
-browse = st.checkbox("Показать весь каталог без поиска", value=False, key=f"all_{catalog_id}")
+with st.container(border=True, key="catalog_search_panel"):
+    query = st.text_input("Сообщение менеджера или ключевые слова", placeholder="Алён, сделай ТТН на РКХП", key=f"search_{catalog_id}")
+    filter_a, filter_b = st.columns(2)
+    include_old = filter_a.checkbox("Включить архив и старые формы", value=False, key=f"old_{catalog_id}")
+    browse = filter_b.checkbox("Показать весь каталог без поиска", value=False, key=f"all_{catalog_id}")
 if browse or (len(entries) == 1 and not query):
     hits = [Hit(e,(),(),0) for e in entries if include_old or not e.archived]
     hits.sort(key=lambda h: h.entry.path.casefold())
@@ -214,15 +242,21 @@ if not browse and query.strip():
         st.info("Несколько бланков одинаково подходят по запросу. Не выбираем другой маршрут автоматически; подтвердите предложенный файл.")
 else:
     st.caption(f"Доступно для выбора: {len(hits)} Excel.")
-with st.expander("Результаты поиска и расположение", expanded=True):
-    shown = hits[:40]
-    st.dataframe([{"Файл":h.entry.name,"Папка":h.entry.folder,"Совпало":", ".join(h.matched) or "—","Не найдено":", ".join(h.missing) or "—"} for h in shown], hide_index=True, use_container_width=True)
-    if len(hits)>40:
-        st.caption(f"Первые 40 из {len(hits)}. Все результаты доступны в списке ниже; сузьте запрос при необходимости.")
 selection_key = hashlib.sha256(json.dumps([catalog_id,query,include_old,browse,[h.entry.id for h in hits]],ensure_ascii=False).encode()).hexdigest()[:16]
-selected = st.selectbox("Выберите найденный документ", range(len(hits)), format_func=lambda i: f"{hits[i].entry.name} — {hits[i].entry.folder}", key=f"pick_{selection_key}")
-hit = hits[selected]
-entry = hit.entry
+with st.container(border=True, key="selected_template_panel"):
+    selected = st.selectbox("Выберите найденный документ", range(len(hits)), format_func=lambda i: f"{hits[i].entry.name} — {hits[i].entry.folder}", key=f"pick_{selection_key}")
+    hit = hits[selected]
+    entry = hit.entry
+    st.caption("Путь: " + entry.path)
+    with st.expander("Результаты поиска и расположение", expanded=False):
+        shown = hits[:40]
+        rows = [{"Файл":h.entry.name,"Папка":h.entry.folder,"Совпало":", ".join(h.matched) or "—","Не найдено":", ".join(h.missing) or "—"} for h in shown]
+        cols = ["Файл","Папка","Совпало"] + (["Не найдено"] if any(h.missing for h in shown) else [])
+        st.dataframe(rows, column_order=cols, hide_index=True, use_container_width=True,
+            column_config={"Файл":st.column_config.TextColumn("Файл",width="medium"),"Папка":st.column_config.TextColumn("Папка",width="large"),"Совпало":st.column_config.TextColumn("Совпало",width="medium"),"Не найдено":st.column_config.TextColumn("Не найдено",width="medium")},
+            height=min(350, 42+35*len(shown)))
+        if len(hits)>40:
+            st.caption(f"Первые 40 из {len(hits)}. Все результаты доступны в списке выше; сузьте запрос при необходимости.")
 if hit.missing and not browse:
     st.warning("Не все слова найдены: " + ", ".join(hit.missing) + ". Проверьте, что это действительно нужный шаблон.")
 if entry.archived:
@@ -233,14 +267,13 @@ try:
     template = inspect_template(entry.name,data)
 except Exception as exc:
     st.error(f"Не удалось прочитать выбранный Excel: {exc}"); st.stop()
-st.caption("Путь: " + entry.path)
 if is_demo:
     st.warning("Учебный режим. Не используйте скачанную копию как производственную ТТН.")
 for warning in template.warnings:
     st.warning(warning)
 if not template.fields:
     st.stop()
-st.success(f"Выбран шаблон: {template.variant}. Найдено {len(template.fields)} групп изменяемых полей.")
+st.success(f"Шаблон: {template.variant} · Изменяемых полей: {len(template.fields)}")
 
 prefix = entry.id
 def new_document():
@@ -250,6 +283,7 @@ def new_document():
     st.session_state.pop("generated", None)
 
 st.button("Очистить поля для новой ТТН", on_click=new_document)
+st.divider()
 st.subheader("2. Источники данных")
 with st.expander("Вставить данные заявки, партнёра или менеджера", expanded=provider!="Без ИИ"):
     c1,c2 = st.columns(2)
@@ -276,6 +310,7 @@ with st.expander("Вставить данные заявки, партнёра �
                 st.error(str(e))
     else:
         st.caption("Можно скопировать сведения в поля вручную. ИИ необязателен.")
+st.divider()
 st.subheader("3. Изменяемые поля")
 st.caption("Подтвердите каждое новое значение. Данные прежнего рейса не копируются автоматически.")
 
@@ -284,7 +319,7 @@ keep = set()
 candidates = st.session_state.get(f"candidates_{prefix}", {})
 for f in template.fields:
     with st.container(border=True):
-        a,b = st.columns([3,1])
+        a,b = st.columns([3,1],vertical_alignment="center")
         with a:
             key = f"value_{prefix}_{f.key}"
             if f.key == "organization" or f.key == "sender" or f.key == "loading_address":
@@ -302,6 +337,7 @@ for f in template.fields:
             for t in f.targets:
                 st.write(f"{t.sheet}!{t.address}: {t.original or '— пусто —'}")
 
+st.divider()
 st.subheader("4. Проверка и скачивание")
 errors = validate(template.fields, values, keep)
 st.progress((len(template.fields)-sum(1 for f in template.fields if f.key not in keep and not values.get(f.key, '').strip()))/len(template.fields),
@@ -315,7 +351,7 @@ st.caption("Неотмеченные ячейки, включая намерен
 fingerprint = hashlib.sha256(json.dumps([prefix, values, sorted(keep)], ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 confirmed = st.checkbox("Проверила маршрут, реквизиты, новые значения и исходные поля, оставленные без изменений.",
                         key=f"confirmed_{prefix}_{fingerprint}")
-if st.button("Сформировать ТТН", type="primary", disabled=bool(errors) or not confirmed):
+if st.button("Сформировать ТТН", type="primary", disabled=bool(errors) or not confirmed, use_container_width=True):
     try:
         with st.spinner("Создаю копию и проверяю записанные ячейки…"):
             result, changes = generate(template, values, keep)
@@ -332,4 +368,4 @@ if generated and generated[0] == fingerprint and confirmed:
     st.download_button("Скачать ТТН (.xlsx)", generated[1],
                        file_name=f"{'УЧЕБНЫЙ_' if is_demo else ''}{Path(template.name).stem}_ТТН.xlsx",
                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                       type="primary")
+                       type="primary", use_container_width=True)
