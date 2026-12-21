@@ -13,6 +13,7 @@ from benchmark import run_benchmark, CASES
 from ttn import generate, inspect_template, validate, format_field_value
 from catalog import collect, from_zip, search, content_text, auto_choice, route_query, Hit
 from demo_catalog import demo_entries, demo_workbook, demo_zip
+from preview import render_preview, MAX_PAGES
 
 st.set_page_config(page_title="ТТН | Алёна", page_icon="📄", layout="wide")
 st.markdown("""
@@ -62,7 +63,7 @@ access_id = access_version(access_password)
 if st.session_state.get("access_verified") != access_id:
     with st.container(border=True, key="login_card"):
         st.title("Рабочий помощник Алёны")
-        st.caption("Вход в рабочее пространство подготовки ТТН · каталог 0.8")
+        st.caption("Вход в рабочее пространство подготовки ТТН · каталог 0.9")
         with st.form("login", clear_on_submit=True, border=False):
             entered = st.text_input("Пароль доступа", type="password")
             submit = st.form_submit_button("Войти", type="primary", use_container_width=True)
@@ -77,7 +78,7 @@ if st.session_state.get("access_verified") != access_id:
 
 with st.sidebar:
     st.markdown("## ТТН-помощник")
-    st.caption("Рабочий каталог Алёны · 0.8")
+    st.caption("Рабочий каталог Алёны · 0.9")
     st.divider()
     st.header("Настройки ИИ")
     provider = st.selectbox("Режим", ["Без ИИ"] + list(PROVIDERS))
@@ -202,6 +203,7 @@ catalog_id = hashlib.sha256((source+"|"+"|".join(e.id for e in entries)).encode(
 if st.session_state.get("active_catalog_id") != catalog_id:
     st.session_state["active_catalog_id"] = catalog_id
     st.session_state.pop("content_index", None)
+    st.session_state.pop("workbook_preview", None)
 folders = len({e.folder for e in entries})
 col_a, col_b = st.columns(2)
 col_a.metric("Excel в каталоге",len(entries),border=True)
@@ -241,6 +243,7 @@ if browse or (len(entries) == 1 and not query):
 else:
     hits = search(entries, query, contents=contents, include_archived=include_old)
 if not hits:
+    st.session_state.pop("workbook_preview", None)
     st.session_state.pop("active_preparation", None)
     if query.strip():
         st.warning("Подходящих шаблонов не найдено. Проверьте получателя, маршрут, тип или включите поиск по содержимому. При противоречии уточните задание; чужие маршруты не подставляются.")
@@ -256,31 +259,87 @@ if not browse and query.strip():
 else:
     st.caption(f"Доступно для выбора: {len(hits)} Excel.")
 selection_key = hashlib.sha256(json.dumps([catalog_id,query,include_old,browse,[h.entry.id for h in hits]],ensure_ascii=False).encode()).hexdigest()[:16]
+# Previewing another search result must not replace the active template or
+# clear any already-entered fields until the user explicitly applies it.
+active_key = f"selected_entry_{selection_key}"
+explicit = st.session_state.get(active_key)
+accepted = next((h for h in hits if h.entry.id == explicit), None)
+hit = accepted or choice
+if hit is None and len(hits) == 1 and not query.strip() and not hits[0].entry.archived:
+    hit = hits[0]
+
+preview_data = None
+viewed_hit = None
 with st.container(border=True, key="selected_template_panel"):
-    if choice is not None:
+    if accepted is not None:
+        st.success(f"Шаблон выбран: {hit.entry.name}")
+    elif choice is not None:
         st.success(f"Шаблон подобран автоматически: {choice.entry.name}")
-        st.caption(f"{choice.entry.folder} · {reason}")
-        with st.expander("Посмотреть или заменить выбранный шаблон"):
-            selected = st.selectbox("Другой файл (необязательно)", range(len(hits)), index=None,
-                                     placeholder="Оставить автоматически подобранный",
-                                     format_func=lambda i: f"{hits[i].entry.name} — {hits[i].entry.folder}",
-                                     key=f"override_{selection_key}")
-        hit = choice if selected is None else hits[selected]
-        if selected is not None:
-            st.info(f"Выбран вручную: {hit.entry.name}")
-    elif len(hits) == 1 and not query.strip() and not hits[0].entry.archived:
-        hit = hits[0]
+        st.caption(reason)
+    elif hit is not None:
         st.success(f"Единственный загруженный шаблон: {hit.entry.name}")
+    elif reason:
+        st.warning(reason)
+    if hit is not None:
+        st.caption("Для заполнения: " + hit.entry.path)
     else:
-        if reason:
-            st.warning(reason)
-        if not browse:
-            st.caption("Уточните сообщение сверху, чтобы приложение само выбрало бланк. Если вы точно знаете нужный вариант, можно подтвердить вручную.")
-        selected = st.selectbox("Подтвердите подходящий документ", range(len(hits)), index=None,
-                                placeholder="Выберите вариант только при неоднозначности",
-                                format_func=lambda i: f"{hits[i].entry.name} — {hits[i].entry.folder}",
-                                key=f"pick_{selection_key}")
-        hit = hits[selected] if selected is not None else None
+        st.caption("Посмотрите подходящий документ и нажмите «Использовать этот шаблон» либо уточните сообщение.")
+
+    st.markdown("**Просмотр найденных Excel**")
+    default_index = next((i for i,h in enumerate(hits) if hit is not None and h.entry.id==hit.entry.id), None)
+    viewed = st.selectbox("Какой бланк посмотреть", range(len(hits)), index=default_index,
+                          placeholder="Выберите найденный файл для просмотра",
+                          format_func=lambda i: f"{hits[i].entry.name} — {hits[i].entry.folder}",
+                          key=f"view_{selection_key}")
+    viewed_hit = hits[viewed] if viewed is not None else None
+    if viewed_hit is not None:
+        v = viewed_hit.entry
+        st.caption("Просматриваем: " + v.path)
+        if hit is None or v.id != hit.entry.id:
+            st.info("Это просмотр другого варианта. Бланк для заполнения изменится только после подтверждения.")
+        try:
+            preview_data = demo_workbook(v) if v.demo_recipe else v.read_data()
+        except Exception:
+            st.error("Этот Excel не удалось открыть. Выберите другой найденный файл.")
+        if preview_data is not None:
+            cols = st.columns(2 if hit is not None and v.id == hit.entry.id else 3)
+            show_preview = cols[0].button("Показать бланк", key=f"preview_{v.id}", use_container_width=True)
+            cols[1].download_button("Скачать исходный Excel", preview_data, file_name=v.name,
+                                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" if v.name.lower().endswith(".xlsx") else "application/vnd.ms-excel",
+                                    key=f"download_original_{v.id}", use_container_width=True, on_click="ignore")
+            if len(cols)==3 and cols[2].button("Использовать этот шаблон", type="primary", key=f"apply_{selection_key}_{v.id}", use_container_width=True):
+                st.session_state[active_key] = v.id
+                st.rerun()
+
+            cached_preview = st.session_state.get("workbook_preview")
+            if cached_preview and cached_preview[0] != v.id:
+                st.session_state.pop("workbook_preview", None)
+                cached_preview = None
+            if show_preview:
+                try:
+                    with st.spinner("Открываю печатный вид Excel…"):
+                        pages = render_preview(v.name, preview_data)
+                    cached_preview = (v.id, pages)
+                    st.session_state["workbook_preview"] = cached_preview
+                except (RuntimeError, ValueError) as exc:
+                    st.warning(str(exc))
+            if cached_preview and cached_preview[0] == v.id:
+                pages = cached_preview[1]
+                st.caption("Предпросмотр печатного вида исходного Excel. Оригинал не изменяется. Оформление в Microsoft Excel может немного отличаться.")
+                if len(pages)==MAX_PAGES:
+                    st.warning(f"Показаны только первые {MAX_PAGES} страниц. Для остальных скачайте Excel.")
+                if len(pages)>1:
+                    page = st.radio("Страница", range(len(pages)), horizontal=True,
+                                    format_func=lambda i: f"{i+1} из {len(pages)}", key=f"preview_page_{v.id}")
+                else:
+                    page = 0
+                st.image(pages[page], width="stretch")
+                if st.button("Закрыть предпросмотр", key=f"close_preview_{v.id}"):
+                    st.session_state.pop("workbook_preview", None)
+                    st.rerun()
+    else:
+        st.session_state.pop("workbook_preview", None)
+
     with st.expander("Результаты поиска и расположение", expanded=False):
         shown = hits[:40]
         rows = [{"Файл":h.entry.name,"Папка":h.entry.folder,"Совпало":", ".join(h.matched) or "—","Не найдено":", ".join(h.missing) or "—"} for h in shown]
@@ -294,21 +353,20 @@ with st.container(border=True, key="selected_template_panel"):
         st.session_state.pop("active_preparation", None)
         st.stop()
     entry = hit.entry
-    st.caption("Путь: " + entry.path)
+    if viewed_hit is not None and viewed_hit.entry.id != entry.id:
+        st.caption("В следующих разделах остаётся выбранный для заполнения бланк: " + entry.name)
 if hit.missing and not browse:
     st.warning("Не все слова найдены: " + ", ".join(hit.missing) + ". Проверьте, что это действительно нужный шаблон.")
 if entry.archived:
     st.warning("Внимание: выбран файл из архива или папки старых форм.")
 is_demo = entry.demo_recipe or 'учебная папка' in entry.path.casefold() or 'учебный' in entry.name.casefold()
 try:
-    data = demo_workbook(entry) if entry.demo_recipe else entry.read_data()
+    data = preview_data if viewed_hit is not None and viewed_hit.entry.id==entry.id and preview_data is not None else (demo_workbook(entry) if entry.demo_recipe else entry.read_data())
     template = inspect_template(entry.name,data)
 except Exception as exc:
     st.error(f"Не удалось прочитать выбранный Excel: {exc}"); st.stop()
 if is_demo:
     st.warning("Учебный режим. Не используйте скачанную копию как производственную ТТН.")
-    st.download_button("Скачать исходный учебный бланк для сравнения", data, file_name=f"Исходный_{entry.name}",
-                       mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" if entry.name.lower().endswith('.xlsx') else "application/vnd.ms-excel")
 for warning in template.warnings:
     st.warning(warning)
 if not template.fields:
@@ -397,7 +455,7 @@ if errors:
 else:
     st.success("Все отмеченные поля заполнены или подтверждены.")
 st.caption("Неотмеченные ячейки, включая намеренно пустые данные водителя, не изменяются. В пилоте скачивание формирует .xlsx.")
-fingerprint = hashlib.sha256(json.dumps(["0.8", prefix, values, sorted(keep)], ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+fingerprint = hashlib.sha256(json.dumps(["0.9", prefix, values, sorted(keep)], ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 confirmed = st.checkbox("Проверила маршрут, реквизиты, новые значения и исходные поля, оставленные без изменений.",
                         key=f"confirmed_{prefix}_{fingerprint}")
 if st.button("Сформировать ТТН", type="primary", disabled=bool(errors) or not confirmed, use_container_width=True):

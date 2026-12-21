@@ -1,1 +1,2 @@
 libreoffice-calc
+poppler-utils
