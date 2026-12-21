@@ -18,6 +18,10 @@ MAX_TOTAL_BYTES = 128 * 1024 * 1024
 MAX_ZIP_EXPANDED_BYTES = 1024 * 1024 * 1024
 MAX_ZIP_MEMBERS = 100_000
 EXTENSIONS = {'.xls', '.xlsx'}
+SIMULATION_ARCHIVE_COMMENT = b'alena-ttn:simulated-catalog:v2'
+SIMULATION_CREATOR = b'ALENA_TTN_SIMULATION'
+SIMULATION_WATERMARK = 'СИМУЛЯЦИЯ — НЕ ДЛЯ ПЕРЕВОЗКИ'
+
 # Conversational filler, not business identifiers. Keep destination, subtype,
 # names, numeric template numbers and other potentially meaningful constraints.
 STOP = set("""а и на по в во от до из за с со для о об к ко у мне нам тебя ты вы это этот эти ту тут там вот
@@ -86,11 +90,36 @@ def supported(path: str) -> bool:
     return p.suffix.lower() in EXTENSIONS and not any(part.startswith(('~$', '.')) or part == '__MACOSX' for part in p.parts)
 
 
+def is_simulated_workbook(data: bytes) -> bool:
+    """Identify a generated sample after renaming, unpacking or saving.
+    Bounded OOXML metadata reads only; no macros/links or workbook evaluation.
+    Legacy samples used the previous visual label.
+    """
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as book:
+            for name in ('docProps/core.xml','xl/sharedStrings.xml','xl/worksheets/sheet1.xml','xl/worksheets/sheet2.xml'):
+                try:
+                    info=book.getinfo(name)
+                except KeyError:
+                    continue
+                if info.file_size>512*1024:
+                    continue
+                raw=book.read(info)
+                if (SIMULATION_CREATOR in raw or SIMULATION_WATERMARK.encode('utf-8') in raw
+                    or 'УЧЕБНЫЙ ОБРАЗЕЦ'.encode('utf-8') in raw
+                    or 'Учебный каталог ТТН'.encode('utf-8') in raw):
+                    return True
+    except (OSError,ValueError,RuntimeError,zipfile.BadZipFile,NotImplementedError):
+        pass
+    return False
+
+
 class ArchiveSource:
     """One ZIP per session. Read only the chosen workbook, not all Excel bytes."""
     def __init__(self, data: bytes):
         self.digest = hashlib.sha256(data).hexdigest()
         self.zip = zipfile.ZipFile(io.BytesIO(data))
+        self.simulation_marked = self.zip.comment == SIMULATION_ARCHIVE_COMMENT
 
     def read(self, member: str) -> bytes:
         with self.zip.open(member) as f:
@@ -114,6 +143,20 @@ class Entry:
     @property
     def demo_recipe(self) -> bool:
         return self.data is None and self.archive is None
+
+    @cached_property
+    def simulation_marked(self) -> bool:
+        # Keep the ZIP path-only and lazy. If the archive marker was lost,
+        # the caller verifies the workbook metadata when opening a candidate.
+        if self.demo_recipe:
+            return True
+        if self.archive is not None and self.archive.simulation_marked:
+            return True
+        if 'учебная папка' in self.path.casefold() or 'учебный' in self.name.casefold():
+            return True
+        if self.data is not None and self.name.lower().endswith('.xlsx'):
+            return is_simulated_workbook(self.data)
+        return False
 
     def read_data(self) -> bytes:
         if self.data is not None:
@@ -247,7 +290,7 @@ def content_text(entry: Entry, data: bytes | None = None) -> str:
                     break
         finally:
             book.close()
-    return ' '.join(parts)[:60_000]
+    return ' '.join(p for p in parts if SIMULATION_WATERMARK not in p and 'УЧЕБНЫЙ ОБРАЗЕЦ' not in p)[:60_000]
 
 
 RKHP_WORDS = {'ркхп','деметра'}
@@ -392,7 +435,7 @@ class SearchIndex:
         vocab=set()
         for e in entries:
             name=set(tokens(e.name))
-            path=set(tokens(e.path)) | set(tokens(e.route+' '+e.variant))
+            path=set(tokens(e.path))
             body=set(tokens((contents or {}).get(e.id,'')))
             r=_route(path)
             v=_variant(path)

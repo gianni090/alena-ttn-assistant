@@ -11,7 +11,7 @@ from access import is_configured, verify_password, access_version
 from ai import PROVIDERS, extract, check_connection
 from benchmark import run_benchmark, CASES
 from ttn import generate, inspect_template, validate, format_field_value
-from catalog import collect, from_zip, search, content_text, auto_choice, route_query, Hit, SearchIndex, interpret
+from catalog import collect, from_zip, search, content_text, auto_choice, route_query, Hit, SearchIndex, interpret, is_simulated_workbook
 from search_benchmark import run_search_benchmark, metrics as search_metrics
 from demo_catalog import demo_entries, demo_workbook, demo_zip
 from preview import render_preview, MAX_PAGES
@@ -64,7 +64,7 @@ access_id = access_version(access_password)
 if st.session_state.get("access_verified") != access_id:
     with st.container(border=True, key="login_card"):
         st.title("Рабочий помощник Алёны")
-        st.caption("Вход в рабочее пространство подготовки ТТН · каталог 0.10")
+        st.caption("Вход в рабочее пространство подготовки ТТН · каталог 0.11")
         with st.form("login", clear_on_submit=True, border=False):
             entered = st.text_input("Пароль доступа", type="password")
             submit = st.form_submit_button("Войти", type="primary", use_container_width=True)
@@ -79,7 +79,7 @@ if st.session_state.get("access_verified") != access_id:
 
 with st.sidebar:
     st.markdown("## ТТН-помощник")
-    st.caption("Рабочий каталог Алёны · 0.10")
+    st.caption("Рабочий каталог Алёны · 0.11")
     st.divider()
     st.header("Настройки ИИ")
     provider = st.selectbox("Режим", ["Без ИИ"] + list(PROVIDERS))
@@ -122,7 +122,7 @@ with st.container(border=True, key="workspace_header"):
     st.title("Подготовка ТТН")
     st.caption("Вставьте сообщение менеджера — приложение подберёт бланк, а вы проверите данные и скачаете копию.")
 
-with st.expander("Проверка качества ИИ на учебных примерах"):
+with st.expander("Проверка качества ИИ"):
     st.caption("Три сценария на полностью вымышленных данных: полная заявка, пропущенные реквизиты и противоречия. Не отправляет рабочие Excel или введённые данные.")
     if provider == "Без ИИ" or not api_key:
         st.info("Выберите модель в настройках и подключите API-ключ.")
@@ -147,19 +147,19 @@ with st.expander("Проверка качества ИИ на учебных п�
             st.dataframe(rows, hide_index=True, use_container_width=True)
         st.caption("Выбирайте модели без ложных реквизитов; сравнивайте точность и время только при завершённых тестах.")
 
-with st.expander("Проверить точность поиска (60 учебных запросов)"):
-    st.caption("Проверка правил на 224 учебных Excel: обычная речь, опечатки, типы, отсутствие файла и противоречия. Цель для реальной работы — 96%. Учебный результат не доказывает точность на рабочей папке.")
+with st.expander("Проверить точность поиска (60 сценариев)"):
+    st.caption("Проверка правил на 224 смоделированных Excel: обычная речь, опечатки, типы, отсутствие файла и противоречия. Цель для реальной работы — 96%. Результат симуляции не доказывает точность на рабочей папке.")
     if st.button("Запустить тест поиска", key="run_search_quality"):
         with st.spinner("Проверяем подбор без ИИ…"):
-            st.session_state["search_quality"] = run_search_benchmark()
-    if "search_quality" in st.session_state:
-        quality_rows=st.session_state["search_quality"]
+            st.session_state["search_quality_v2"] = run_search_benchmark()
+    if "search_quality_v2" in st.session_state:
+        quality_rows=st.session_state["search_quality_v2"]
         m=search_metrics(quality_rows)
         c1,c2,c3=st.columns(3)
         c1.metric("Верные решения",f"{m['correct']}/{m['total']}")
         c2.metric("Правильный автоподбор",f"{m['positive_correct']}/{m['positive']}")
         c3.metric("Безопасное уточнение",f"{m['safe']}/{m['negative']}")
-        st.progress(m["correct"]/m["total"],text=f"Учебная точность: {100*m['correct']/m['total']:.1f}%")
+        st.progress(m["correct"]/m["total"],text=f"Точность на симуляции: {100*m['correct']/m['total']:.1f}%")
         st.caption(f"Top-1: {m['top1']}/{m['positive']} · Top-5: {m['top5']}/{m['positive']} (однозначные задания).")
         st.dataframe(quality_rows,hide_index=True,use_container_width=True)
 
@@ -176,6 +176,7 @@ def search_review(catalog_id, query, hits, choice, is_training):
             options.append("Подходит другой найденный")
         options.extend(["Нужный файл не найден","Правильно запросить уточнение"])
         label=st.radio("Как сработал поиск?",options,index=None,key=f"review_{review_id}")
+        mark_simulation=st.checkbox("Запрос на симуляции",value=is_training,disabled=is_training,key=f"simulation_review_{review_id}")
         correct_path=""
         if label=="Подходит другой найденный":
             second=st.selectbox("Какой именно?",[h.entry.path for h in hits if h.entry.id!=first.entry.id],index=None,key=f"review_path_{review_id}",placeholder="Укажите верный вариант")
@@ -186,14 +187,20 @@ def search_review(catalog_id, query, hits, choice, is_training):
             correct_path=first.entry.path
         if st.button("Сохранить оценку",disabled=not label or (label=="Подходит другой найденный" and not correct_path),key=f"save_review_{review_id}"):
             journal=st.session_state.setdefault("search_reviews",{})
-            journal[review_id]={"Запрос":query,"Предложен":first.entry.path if first else "","Автовыбор":bool(choice),"Оценка":label,"Верный путь":correct_path,"Учебный":is_training}
+            simulated=mark_simulation or is_training or bool(first and first.entry.simulation_marked)
+            if first and not simulated:
+                try:
+                    simulated=is_simulated_workbook(first.entry.read_data())
+                except Exception:
+                    pass
+            journal[review_id]={"Запрос":query,"Предложен":first.entry.path if first else "","Автовыбор":bool(choice),"Оценка":label,"Верный путь":correct_path,"Симуляция":simulated}
             if len(journal)>500:
                 journal.pop(next(iter(journal)))
         journal=st.session_state.get("search_reviews",{})
         if review_id in journal:
             st.success("Оценка сохранена в текущем сеансе.")
         if journal:
-            real=[r for r in journal.values() if not r["Учебный"]]
+            real=[r for r in journal.values() if not r.get("Симуляция",r.get("Учебный",False))]
             measured=[r for r in real if r["Оценка"] in ("Лучший предложенный подходит","Подходит другой найденный","Нужный файл не найден")]
             if measured:
                 n=sum(r["Оценка"]=="Лучший предложенный подходит" for r in measured)
@@ -203,19 +210,24 @@ def search_review(catalog_id, query, hits, choice, is_training):
     
 st.subheader("1. Автоматический подбор шаблона")
 with st.container(border=True, key="catalog_source_panel"):
-    source = st.radio("Источник шаблонов", ["Учебная папка (224 Excel)", "Рабочая папка целиком", "ZIP с вложенными папками", "Отдельные Excel"], horizontal=True)
+    source = st.radio("Источник шаблонов", ["Симуляция рабочей папки (224 Excel)", "Рабочая папка целиком", "ZIP с вложенными папками", "Отдельные Excel"], horizontal=True)
     entries = []
     issues = []
-    if source == "Учебная папка (224 Excel)":
+    if source == "Симуляция рабочей папки (224 Excel)":
         entries = demo_entries()
-        st.info("Учебная симуляция: 224 полноценных двухсторонних бланка СП-31 на основе обезличенных образцов Алёны (12 в папке «Деметра Трейдинг»). Разметка и оформление сохранены; реквизиты вымышлены. Не для перевозки.")
-        with st.expander("Посмотреть и скачать учебную папку"):
-            st.caption("Здесь можно проверить загрузку той же структуры с компьютера. Распакуйте ZIP и выберите общую папку целиком.")
-            if st.button("Подготовить ZIP с 224 учебными Excel"):
-                with st.spinner("Создаём учебные файлы…"):
-                    st.session_state["demo_zip_sp31"] = demo_zip()
-            if "demo_zip_sp31" in st.session_state:
-                st.download_button("Скачать учебную папку СП-31 (.zip)", st.session_state["demo_zip_sp31"], file_name="УЧЕБНАЯ_папка_ТТН_СП-31.zip", mime="application/zip")
+        st.info("Симуляция рабочей папки: 224 бланка СП-31 с естественными названиями организаций, маршрутов и типов. «Деметра Трейдинг» и «НУФ Миллерово» — подтверждённые названия; остальные смоделированы. Реквизиты вымышлены. Не для перевозки.")
+        with st.expander("Посмотреть и скачать структуру папок"):
+            groups={}
+            for e in entries:
+                group=groups.setdefault(e.folder,[]); group.append(e.name)
+            st.dataframe([{"Папка":folder,"Excel":len(names),"Пример файла":names[0]} for folder,names in sorted(groups.items())],
+                         hide_index=True,width="stretch",height=320)
+            st.caption("Распакуйте ZIP и выберите папку «Общие ТТН», чтобы повторить те же сценарии на загруженных файлах.")
+            if st.button("Подготовить ZIP с 224 Excel"):
+                with st.spinner("Формируем папки и файлы…"):
+                    st.session_state["demo_zip_sp31_v2"] = demo_zip()
+            if "demo_zip_sp31_v2" in st.session_state:
+                st.download_button("Скачать симуляцию (.zip)", st.session_state["demo_zip_sp31_v2"], file_name="Симуляция_Общие_ТТН.zip", mime="application/zip")
     elif source == "Рабочая папка целиком":
         st.caption("Выберите корневую папку «Общие ТТН», а не конкретный файл. Excel из вложенных папок попадут в каталог автоматически. Путь сохраняется относительно выбранной папки. Excel загружаются на сервер приложения для текущего сеанса, не в GitHub.")
         uploads = st.file_uploader("Выберите папку с ТТН", type=["xls", "xlsx"], accept_multiple_files="directory", key="folder_upload")
@@ -251,7 +263,7 @@ with st.container(border=True, key="catalog_source_panel"):
 for issue in issues[:8]:
     st.warning(issue)
 if not entries:
-    st.info("Выберите учебный каталог или загрузите целую рабочую папку.")
+    st.info("Выберите симуляцию или загрузите целую рабочую папку.")
     st.stop()
 
 catalog_id = hashlib.sha256((source+"|"+"|".join(e.id for e in entries)).encode()).hexdigest()[:16]
@@ -260,12 +272,12 @@ if st.session_state.get("active_catalog_id") != catalog_id:
     st.session_state.pop("content_index", None)
     st.session_state.pop("workbook_preview", None)
     st.session_state.pop("compiled_search", None)
-is_training_catalog = source == "Учебная папка (224 Excel)" or all("учебная папка" in e.path.casefold() for e in entries)
+is_training_catalog = all(e.simulation_marked for e in entries)
 folders = len({e.folder for e in entries})
 col_a, col_b = st.columns(2)
 col_a.metric("Excel в каталоге",len(entries),border=True)
 col_b.metric("Папок с Excel",folders,border=True)
-if source != "Учебная папка (224 Excel)":
+if source != "Симуляция рабочей папки (224 Excel)":
     st.caption("Каталог существует только в текущем сеансе. После закрытия сайта или изменения файлов выберите папку заново. Поиск бесплатный; AI API не вызывается.")
     with st.expander("Дополнительно: поиск по содержимому Excel"):
         st.caption("По умолчанию поиск быстрый: название и путь. Если реквизиты есть только внутри файла, можно прочитать текст ячеек всей папки один раз за сеанс (до 5 листов и 220 строк на лист).")
@@ -388,6 +400,8 @@ with st.container(border=True, key="selected_template_panel"):
         except Exception:
             st.error("Этот Excel не удалось открыть. Выберите другой найденный файл.")
         if preview_data is not None:
+            if v.simulation_marked or is_simulated_workbook(preview_data):
+                st.caption("Симуляция: реквизиты вымышлены, файл не предназначен для перевозки.")
             cols = st.columns(2 if hit is not None and v.id == hit.entry.id else 3)
             show_preview = cols[0].button("Показать бланк", key=f"preview_{v.id}", use_container_width=True)
             cols[1].download_button("Скачать исходный Excel", preview_data, file_name=v.name,
@@ -445,14 +459,15 @@ if hit.missing and not browse:
     st.warning("Не все слова найдены: " + ", ".join(hit.missing) + ". Проверьте, что это действительно нужный шаблон.")
 if entry.archived:
     st.warning("Внимание: выбран файл из архива или папки старых форм.")
-is_demo = entry.demo_recipe or 'учебная папка' in entry.path.casefold() or 'учебный' in entry.name.casefold()
+is_demo = entry.simulation_marked
 try:
     data = preview_data if viewed_hit is not None and viewed_hit.entry.id==entry.id and preview_data is not None else (demo_workbook(entry) if entry.demo_recipe else entry.read_data())
+    is_demo = is_demo or is_simulated_workbook(data)
     template = inspect_template(entry.name,data)
 except Exception as exc:
     st.error(f"Не удалось прочитать выбранный Excel: {exc}"); st.stop()
 if is_demo:
-    st.warning("Учебный режим. Не используйте скачанную копию как производственную ТТН.")
+    st.warning("Симуляция. Не используйте этот бланк для реальной перевозки.")
 for warning in template.warnings:
     st.warning(warning)
 if not template.fields:
@@ -541,7 +556,7 @@ if errors:
 else:
     st.success("Все отмеченные поля заполнены или подтверждены.")
 st.caption("Неотмеченные ячейки, включая намеренно пустые данные водителя, не изменяются. В пилоте скачивание формирует .xlsx.")
-fingerprint = hashlib.sha256(json.dumps(["0.10", prefix, values, sorted(keep)], ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+fingerprint = hashlib.sha256(json.dumps(["0.11", prefix, values, sorted(keep)], ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 confirmed = st.checkbox("Проверила маршрут, реквизиты, новые значения и исходные поля, оставленные без изменений.",
                         key=f"confirmed_{prefix}_{fingerprint}")
 if st.button("Сформировать ТТН", type="primary", disabled=bool(errors) or not confirmed, use_container_width=True):
@@ -559,6 +574,6 @@ if generated and generated[0] == fingerprint and confirmed:
     else:
         st.caption("Все отмеченные значения были оставлены исходными.")
     st.download_button("Скачать ТТН (.xlsx)", generated[1],
-                       file_name=f"{'УЧЕБНЫЙ_' if is_demo else ''}{Path(template.name).stem}_ТТН.xlsx",
+                       file_name=f"{'СИМУЛЯЦИЯ_' if is_demo else ''}{Path(template.name).stem}_ТТН.xlsx",
                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                        type="primary", use_container_width=True)

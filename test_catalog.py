@@ -4,7 +4,7 @@ import unittest
 import zipfile
 from unittest.mock import patch
 from demo_catalog import demo_entries, demo_workbook, demo_zip
-from catalog import Entry, search, collect, from_zip, content_text, auto_choice, route_query
+from catalog import Entry, search, collect, from_zip, content_text, auto_choice, route_query, is_simulated_workbook, SearchIndex
 from ttn import inspect_template, generate
 from openpyxl import load_workbook
 from openpyxl.cell.rich_text import CellRichText, TextBlock
@@ -13,6 +13,39 @@ from openpyxl.cell.rich_text import CellRichText, TextBlock
 class TestCatalog(unittest.TestCase):
     def setUp(self):
         self.entries = demo_entries()
+
+    def test_realistic_paths_without_training_tokens(self):
+        for e in self.entries:
+            self.assertTrue(e.path.startswith('Общие ТТН/'))
+            self.assertNotIn('учеб',e.path.casefold())
+            self.assertNotIn('симуляц',e.path.casefold())
+            self.assertNotRegex(e.name,r'^ТТН шаблон \d+')
+        hits=search(self.entries,'НУФ Рябов декл СВС')
+        self.assertEqual(len(hits),1)
+        self.assertIn('Рябов',hits[0].entry.name)
+        self.assertEqual(hits[0].entry.variant,'декл СВС')
+        self.assertIsNotNone(auto_choice(hits,'НУФ Рябов декл СВС')[0])
+        # Do not let reference labels in the synthetic catalogue improve search.
+        hidden=Entry('Рабочая/Неизвестный/файл.xlsx',None,'РКХП','ПРОВОЗ',1)
+        self.assertFalse(search([hidden],'РКХП'))
+
+    def test_simulation_markers_survive_rename_and_roundtrip(self):
+        e=self.entries[0]
+        blob=demo_workbook(e)
+        self.assertTrue(is_simulated_workbook(blob))
+        entries,_=collect([('Другие/Документ.xlsx',blob)])
+        self.assertTrue(entries[0].simulation_marked)
+        self.assertTrue(e.simulation_marked)
+        template=inspect_template(e.name,blob)
+        output,_=generate(template,{}, {f.key for f in template.fields})
+        self.assertTrue(is_simulated_workbook(output))
+        # Unmarked ZIPs remain lazy, but detect samples when opened.
+        b=io.BytesIO()
+        with zipfile.ZipFile(b,'w') as z:
+            z.writestr('Другие/Документ.xlsx',blob)
+        entries,_=from_zip(b.getvalue())
+        self.assertFalse(entries[0].simulation_marked)
+        self.assertTrue(is_simulated_workbook(entries[0].read_data()))
 
     def test_population_and_route_alias(self):
         self.assertEqual(len(self.entries), 224)
@@ -65,8 +98,8 @@ class TestCatalog(unittest.TestCase):
             self.assertEqual(b.sheetnames,['стр1','стр2'])
             self.assertIsNone(b['стр1']['K11'].value) # driver
             self.assertIsNone(b['стр1']['CK60'].value) # driver's signature
-            self.assertIn('УЧЕБНЫЙ',b['стр1']['DD1'].value)
-            self.assertIn('УЧЕБНЫЙ',b['стр2']['DD1'].value)
+            self.assertIn('СИМУЛЯЦИЯ',b['стр1']['DD1'].value)
+            self.assertIn('СИМУЛЯЦИЯ',b['стр2']['DD1'].value)
             self.assertIn(e.route,b['стр1']['P21'].value)
             self.assertEqual(b['стр1']['B11'].value,'Водитель')
             self.assertEqual(b['стр1']['AS38'].value,'Масса, кг')
@@ -178,6 +211,7 @@ class TestCatalog(unittest.TestCase):
     def test_full_zip(self):
         entries,warnings=from_zip(demo_zip())
         self.assertEqual(len(entries),224);self.assertFalse(warnings)
+        self.assertTrue(all(e.simulation_marked for e in entries))
         self.assertEqual(len(search(entries,'РКХП')),12)
 
 if __name__=='__main__':unittest.main()
