@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+from time import monotonic
 
 MAX_PAGES = 8
 MAX_FILE_BYTES = 16 * 1024 * 1024
@@ -42,14 +43,25 @@ def render_preview(name: str, data: bytes) -> list[bytes]:
         export_filter = "pdf:calc_pdf_Export:" + json.dumps(
             {"PageRange":{"type":"string","value":f"1-{MAX_PAGES}"}}, separators=(",",":"))
         try:
-            proc = subprocess.run(
-                [soffice, f"-env:UserInstallation={profile.as_uri()}", "--headless", "--norestore",
-                 "--nodefault", "--nofirststartwizard", "--convert-to", export_filter,
-                 "--outdir", str(root), str(source)],
-                capture_output=True, timeout=40, check=False,
-            )
+            # Some fresh LibreOffice profiles exit during first-run setup.
+            # Retry a failed conversion once within the same time budget.
             pdf = root / "source.pdf"
-            if proc.returncode or not pdf.is_file() or pdf.stat().st_size>MAX_PDF_BYTES:
+            proc = None
+            deadline = monotonic()+40
+            for attempt in range(2):
+                remaining=deadline-monotonic()
+                if remaining < 1:
+                    break
+                pdf.unlink(missing_ok=True)
+                proc = subprocess.run(
+                    [soffice, f"-env:UserInstallation={profile.as_uri()}", "--headless", "--norestore",
+                     "--nodefault", "--nofirststartwizard", "--convert-to", export_filter,
+                     "--outdir", str(root), str(source)],
+                    capture_output=True, timeout=remaining, check=False,
+                )
+                if proc.returncode==0 and pdf.is_file() and pdf.stat().st_size:
+                    break
+            if proc is None or proc.returncode or not pdf.is_file() or not 0 < pdf.stat().st_size <= MAX_PDF_BYTES:
                 raise RuntimeError("Не удалось подготовить печатный вид. Скачайте оригинал Excel.")
             proc = subprocess.run(
                 [pdftoppm, "-f", "1", "-l", str(MAX_PAGES), "-scale-to", "1600", "-png",

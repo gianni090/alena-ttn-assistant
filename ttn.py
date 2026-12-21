@@ -248,12 +248,27 @@ def validate(fields: list[Field], values: dict[str, str], keep: set[str]) -> lis
     return errors
 
 
+def _two_sided_sp31(template: Template) -> bool:
+    """Match only the verified two-sheet layout, before XLS conversion."""
+    if template.variant not in ("ПРОВОЗ", "декл СВС") or not template.name.lower().endswith(".xls"):
+        return False
+    source = xlrd.open_workbook(file_contents=template.data, formatting_info=True)
+    return [(s.name, s.nrows, s.ncols, len(s.merged_cells)) for s in source.sheets()] in (
+        [("стр1", 63, 108, 140), ("стр2", 51, 108, 162)],
+        [("стр1", 63, 108, 141), ("стр2", 51, 108, 162)],
+    )
+
+
 def _convert_xls(data: bytes) -> bytes:
     executable = shutil.which("libreoffice") or shutil.which("soffice")
     if not executable:
         raise RuntimeError("Для .xls требуется LibreOffice. Сохраните шаблон в Excel как .xlsx и загрузите заново.")
     with tempfile.TemporaryDirectory(prefix="ttn-") as directory:
         root = Path(directory)
+        from preview import _PROFILE
+        profile = root / "profile" / "user"
+        profile.mkdir(parents=True)
+        (profile / "registrymodifications.xcu").write_text(_PROFILE, encoding="utf-8")
         source = root / "source.xls"
         source.write_bytes(data)
         try:
@@ -302,6 +317,13 @@ def generate(template: Template, values: dict[str, str], keep: set[str]) -> tupl
         raise ValueError("\n".join(errors))
     data = _convert_xls(template.data) if template.name.lower().endswith(".xls") else template.data
     book = load_workbook(io.BytesIO(data), rich_text=True)
+    if _two_sided_sp31(template):
+        # The XLS converter can otherwise spill a side onto a third page.
+        for sheet in book.worksheets:
+            sheet.sheet_properties.pageSetUpPr.fitToPage = True
+            sheet.page_setup.scale = None
+            sheet.page_setup.fitToWidth = 1
+            sheet.page_setup.fitToHeight = 1
     changes: list[dict] = []
     for f in template.fields:
         if f.key in keep:
