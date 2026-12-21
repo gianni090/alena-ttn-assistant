@@ -11,7 +11,8 @@ from access import is_configured, verify_password, access_version
 from ai import PROVIDERS, extract, check_connection
 from benchmark import run_benchmark, CASES
 from ttn import generate, inspect_template, validate, format_field_value
-from catalog import collect, from_zip, search, content_text, auto_choice, route_query, Hit
+from catalog import collect, from_zip, search, content_text, auto_choice, route_query, Hit, SearchIndex, interpret
+from search_benchmark import run_search_benchmark, metrics as search_metrics
 from demo_catalog import demo_entries, demo_workbook, demo_zip
 from preview import render_preview, MAX_PAGES
 
@@ -63,7 +64,7 @@ access_id = access_version(access_password)
 if st.session_state.get("access_verified") != access_id:
     with st.container(border=True, key="login_card"):
         st.title("Рабочий помощник Алёны")
-        st.caption("Вход в рабочее пространство подготовки ТТН · каталог 0.9")
+        st.caption("Вход в рабочее пространство подготовки ТТН · каталог 0.10")
         with st.form("login", clear_on_submit=True, border=False):
             entered = st.text_input("Пароль доступа", type="password")
             submit = st.form_submit_button("Войти", type="primary", use_container_width=True)
@@ -78,7 +79,7 @@ if st.session_state.get("access_verified") != access_id:
 
 with st.sidebar:
     st.markdown("## ТТН-помощник")
-    st.caption("Рабочий каталог Алёны · 0.9")
+    st.caption("Рабочий каталог Алёны · 0.10")
     st.divider()
     st.header("Настройки ИИ")
     provider = st.selectbox("Режим", ["Без ИИ"] + list(PROVIDERS))
@@ -146,6 +147,60 @@ with st.expander("Проверка качества ИИ на учебных п�
             st.dataframe(rows, hide_index=True, use_container_width=True)
         st.caption("Выбирайте модели без ложных реквизитов; сравнивайте точность и время только при завершённых тестах.")
 
+with st.expander("Проверить точность поиска (60 учебных запросов)"):
+    st.caption("Проверка правил на 224 учебных Excel: обычная речь, опечатки, типы, отсутствие файла и противоречия. Цель для реальной работы — 96%. Учебный результат не доказывает точность на рабочей папке.")
+    if st.button("Запустить тест поиска", key="run_search_quality"):
+        with st.spinner("Проверяем подбор без ИИ…"):
+            st.session_state["search_quality"] = run_search_benchmark()
+    if "search_quality" in st.session_state:
+        quality_rows=st.session_state["search_quality"]
+        m=search_metrics(quality_rows)
+        c1,c2,c3=st.columns(3)
+        c1.metric("Верные решения",f"{m['correct']}/{m['total']}")
+        c2.metric("Правильный автоподбор",f"{m['positive_correct']}/{m['positive']}")
+        c3.metric("Безопасное уточнение",f"{m['safe']}/{m['negative']}")
+        st.progress(m["correct"]/m["total"],text=f"Учебная точность: {100*m['correct']/m['total']:.1f}%")
+        st.caption(f"Top-1: {m['top1']}/{m['positive']} · Top-5: {m['top5']}/{m['positive']} (однозначные задания).")
+        st.dataframe(quality_rows,hide_index=True,use_container_width=True)
+
+def search_review(catalog_id, query, hits, choice, is_training):
+    """Explicit, session-local labels. No automatic retraining, no file contents."""
+    if not query.strip():
+        return
+    review_id=hashlib.sha256(json.dumps([catalog_id,query],ensure_ascii=False).encode()).hexdigest()[:16]
+    first=choice or (hits[0] if hits else None)
+    with st.expander("Оценить качество этого поиска"):
+        st.caption("Необязательно. Подтверждения помогают измерить точность на реальной папке. Оценка не меняет правила автоматически.")
+        options=["Лучший предложенный подходит"] if first else ["Правильно: файлов нет"]
+        if len(hits)>1:
+            options.append("Подходит другой найденный")
+        options.extend(["Нужный файл не найден","Правильно запросить уточнение"])
+        label=st.radio("Как сработал поиск?",options,index=None,key=f"review_{review_id}")
+        correct_path=""
+        if label=="Подходит другой найденный":
+            second=st.selectbox("Какой именно?",[h.entry.path for h in hits if h.entry.id!=first.entry.id],index=None,key=f"review_path_{review_id}",placeholder="Укажите верный вариант")
+            correct_path=second or ""
+        elif label=="Нужный файл не найден":
+            correct_path=st.text_input("Название или путь верного файла (если известно)",key=f"review_expected_{review_id}",max_chars=500)
+        elif label=="Лучший предложенный подходит":
+            correct_path=first.entry.path
+        if st.button("Сохранить оценку",disabled=not label or (label=="Подходит другой найденный" and not correct_path),key=f"save_review_{review_id}"):
+            journal=st.session_state.setdefault("search_reviews",{})
+            journal[review_id]={"Запрос":query,"Предложен":first.entry.path if first else "","Автовыбор":bool(choice),"Оценка":label,"Верный путь":correct_path,"Учебный":is_training}
+            if len(journal)>500:
+                journal.pop(next(iter(journal)))
+        journal=st.session_state.get("search_reviews",{})
+        if review_id in journal:
+            st.success("Оценка сохранена в текущем сеансе.")
+        if journal:
+            real=[r for r in journal.values() if not r["Учебный"]]
+            measured=[r for r in real if r["Оценка"] in ("Лучший предложенный подходит","Подходит другой найденный","Нужный файл не найден")]
+            if measured:
+                n=sum(r["Оценка"]=="Лучший предложенный подходит" for r in measured)
+                st.caption(f"Top-1 по оценённым рабочим запросам с ожидаемым файлом: {n} из {len(measured)} ({100*n/len(measured):.1f}%). Не случайная выборка.")
+            st.download_button("Скачать оценки поиска (JSON)",json.dumps(list(journal.values()),ensure_ascii=False,indent=2),file_name="search_feedback.json",mime="application/json",key=f"download_reviews_{review_id}",on_click="ignore")
+            st.caption("Оценки остаются в текущем сеансе. Скачайте их для последующего анализа.")
+    
 st.subheader("1. Автоматический подбор шаблона")
 with st.container(border=True, key="catalog_source_panel"):
     source = st.radio("Источник шаблонов", ["Учебная папка (224 Excel)", "Рабочая папка целиком", "ZIP с вложенными папками", "Отдельные Excel"], horizontal=True)
@@ -204,6 +259,8 @@ if st.session_state.get("active_catalog_id") != catalog_id:
     st.session_state["active_catalog_id"] = catalog_id
     st.session_state.pop("content_index", None)
     st.session_state.pop("workbook_preview", None)
+    st.session_state.pop("compiled_search", None)
+is_training_catalog = source == "Учебная папка (224 Excel)" or all("учебная папка" in e.path.casefold() for e in entries)
 folders = len({e.folder for e in entries})
 col_a, col_b = st.columns(2)
 col_a.metric("Excel в каталоге",len(entries),border=True)
@@ -224,6 +281,7 @@ if source != "Учебная папка (224 Excel)":
                     failed.append(e.path)
                 progress.progress((i+1)/len(entries), text=f"Прочитано {i+1} из {len(entries)}")
             st.session_state["content_index"] = (catalog_id,index,failed)
+            st.session_state.pop("compiled_search", None)
             progress.empty()
         saved = st.session_state.get("content_index")
         if saved and saved[0] == catalog_id:
@@ -241,19 +299,32 @@ if browse or (len(entries) == 1 and not query):
     hits = [Hit(e,(),(),0) for e in entries if include_old or not e.archived]
     hits.sort(key=lambda h: h.entry.path.casefold())
 else:
-    hits = search(entries, query, contents=contents, include_archived=include_old)
+    compiled=st.session_state.get("compiled_search")
+    if not compiled or compiled[0]!=catalog_id:
+        compiled=(catalog_id,SearchIndex(entries,contents))
+        st.session_state["compiled_search"]=compiled
+    hits = search(entries, query, contents=contents, include_archived=include_old,index=compiled[1])
 if not hits:
     st.session_state.pop("workbook_preview", None)
     st.session_state.pop("active_preparation", None)
     if query.strip():
-        st.warning("Подходящих шаблонов не найдено. Проверьте получателя, маршрут, тип или включите поиск по содержимому. При противоречии уточните задание; чужие маршруты не подставляются.")
+        intent=interpret(query)
+        st.warning(intent.error or "Подходящих шаблонов не найдено. Проверьте получателя, маршрут, тип или включите поиск по содержимому. Чужие маршруты не подставляются.")
+        search_review(catalog_id,query,[],None,is_training_catalog)
     else:
         st.info("Введите запрос менеджера. Например: «Алён, сделай ТТН на РКХП» или «НУФ Миллерово декл СВС».")
     st.stop()
 
 choice, reason = auto_choice(hits, query, contents=contents) if not browse else (None, "")
 if not browse and query.strip():
-    st.caption(f"Найдено подходящих документов: {len(hits)} из {len(entries)}")
+    full=sum(not h.missing for h in hits)
+    if full:
+        st.caption(f"Найдено подходящих документов: {len(hits)} из {len(entries)}")
+    else:
+        st.warning(f"Полных совпадений нет. Показано похожих вариантов: {len(hits)}. Проверьте недостающие условия.")
+    if choice is not None and hits[0].entry.id!=choice.entry.id:
+        hits=[choice]+[h for h in hits if h.entry.id!=choice.entry.id]
+    search_review(catalog_id,query,hits,choice,is_training_catalog)
     if route_query(query) != query:
         st.caption("Указанный грузоотправитель — данные новой ТТН, а не название старого шаблона. Исходное сообщение сохранено для извлечения сведений.")
 else:
@@ -280,21 +351,36 @@ with st.container(border=True, key="selected_template_panel"):
         st.success(f"Единственный загруженный шаблон: {hit.entry.name}")
     elif reason:
         st.warning(reason)
+        if query.strip() and hits and not browse:
+            st.info("Лучший кандидат для проверки: "+hits[0].entry.name)
+            st.caption(hits[0].entry.folder)
     if hit is not None:
         st.caption("Для заполнения: " + hit.entry.path)
     else:
         st.caption("Посмотрите подходящий документ и нажмите «Использовать этот шаблон» либо уточните сообщение.")
 
+    if query.strip() and not browse and len(hits)>1:
+        with st.expander(f"Похожие варианты — {min(5,len(hits))} первых из {len(hits)}",expanded=True):
+            rows=[{"Место":i+1,"Файл":h.entry.name,"Совпадение":h.quality,"Тип":h.variant or "Не указан","Папка":h.entry.folder,"Уточнения":", ".join(h.correction_notes or h.missing) or "—"} for i,h in enumerate(hits[:5])]
+            st.dataframe(rows,hide_index=True,use_container_width=True,height=min(220,42+35*len(rows)))
+            st.caption("Ранжирование по совпадениям названия, пути и типа, а не проценты вероятности. Откройте любой вариант ниже.")
     st.markdown("**Просмотр найденных Excel**")
-    default_index = next((i for i,h in enumerate(hits) if hit is not None and h.entry.id==hit.entry.id), None)
+    default_index = next((i for i,h in enumerate(hits) if hit is not None and h.entry.id==hit.entry.id), 0 if query.strip() and not browse else None)
     viewed = st.selectbox("Какой бланк посмотреть", range(len(hits)), index=default_index,
                           placeholder="Выберите найденный файл для просмотра",
-                          format_func=lambda i: f"{hits[i].entry.name} — {hits[i].entry.folder}",
+                          format_func=lambda i: f"{i+1}. {hits[i].entry.name} — {hits[i].entry.folder}",
                           key=f"view_{selection_key}")
     viewed_hit = hits[viewed] if viewed is not None else None
     if viewed_hit is not None:
         v = viewed_hit.entry
         st.caption("Просматриваем: " + v.path)
+        if query.strip() and not browse:
+            evidence="Совпало: "+(", ".join(viewed_hit.matched) or "—")
+            if viewed_hit.correction_notes:
+                evidence+=" · Возможное написание: "+", ".join(viewed_hit.correction_notes)
+            if viewed_hit.missing:
+                evidence+=" · Не найдено: "+", ".join(viewed_hit.missing)
+            st.caption(evidence)
         if hit is None or v.id != hit.entry.id:
             st.info("Это просмотр другого варианта. Бланк для заполнения изменится только после подтверждения.")
         try:
@@ -342,8 +428,8 @@ with st.container(border=True, key="selected_template_panel"):
 
     with st.expander("Результаты поиска и расположение", expanded=False):
         shown = hits[:40]
-        rows = [{"Файл":h.entry.name,"Папка":h.entry.folder,"Совпало":", ".join(h.matched) or "—","Не найдено":", ".join(h.missing) or "—"} for h in shown]
-        cols = ["Файл","Папка","Совпало"] + (["Не найдено"] if any(h.missing for h in shown) else [])
+        rows = [{"Место":i+1,"Файл":h.entry.name,"Папка":h.entry.folder,"Совпадение":h.quality,"Совпало":", ".join(h.matched) or "—","Не найдено":", ".join(h.missing) or "—"} for i,h in enumerate(shown)]
+        cols = ["Место","Файл","Папка","Совпадение","Совпало"] + (["Не найдено"] if any(h.missing for h in shown) else [])
         st.dataframe(rows, column_order=cols, hide_index=True, use_container_width=True,
             column_config={"Файл":st.column_config.TextColumn("Файл",width="medium"),"Папка":st.column_config.TextColumn("Папка",width="large"),"Совпало":st.column_config.TextColumn("Совпало",width="medium"),"Не найдено":st.column_config.TextColumn("Не найдено",width="medium")},
             height=min(350, 42+35*len(shown)))
@@ -455,7 +541,7 @@ if errors:
 else:
     st.success("Все отмеченные поля заполнены или подтверждены.")
 st.caption("Неотмеченные ячейки, включая намеренно пустые данные водителя, не изменяются. В пилоте скачивание формирует .xlsx.")
-fingerprint = hashlib.sha256(json.dumps(["0.9", prefix, values, sorted(keep)], ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+fingerprint = hashlib.sha256(json.dumps(["0.10", prefix, values, sorted(keep)], ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 confirmed = st.checkbox("Проверила маршрут, реквизиты, новые значения и исходные поля, оставленные без изменений.",
                         key=f"confirmed_{prefix}_{fingerprint}")
 if st.button("Сформировать ТТН", type="primary", disabled=bool(errors) or not confirmed, use_container_width=True):
