@@ -206,6 +206,26 @@ def rank_templates(templates: list[Template], query: str) -> list[tuple[Template
     return sorted(scored, key=lambda x: (-x[1], x[0].name.casefold()))
 
 
+def format_field_value(key: str, value: str) -> str:
+    """Compact multiline party details for the fixed-height SP-31 cells.
+
+    This is formatting only, after extraction/evidence validation. Preserve
+    every non-whitespace character in the source value and do not touch
+    other fields or cells explicitly kept from the template.
+    """
+    value = value.strip()
+    if key not in ("organization", "sender") and not key.startswith(("organization_", "sender_")):
+        return value
+    lines = [line.strip() for line in value.splitlines() if line.strip()]
+    if not lines:
+        return ""
+    result = lines[0]
+    for line in lines[1:]:
+        separator = " " if result.endswith((",", ";", ":")) else ", "
+        result += separator + line
+    return result
+
+
 def validate(fields: list[Field], values: dict[str, str], keep: set[str]) -> list[str]:
     errors: list[str] = []
     if not fields:
@@ -286,7 +306,7 @@ def generate(template: Template, values: dict[str, str], keep: set[str]) -> tupl
     for f in template.fields:
         if f.key in keep:
             continue
-        value = values[f.key].strip()
+        value = format_field_value(f.key, values[f.key])
         for target in f.targets:
             cell = book[target.sheet][target.address]
             if isinstance(cell, MergedCell) or cell.data_type == "f":

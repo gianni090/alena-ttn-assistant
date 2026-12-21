@@ -10,7 +10,7 @@ import streamlit as st
 from access import is_configured, verify_password, access_version
 from ai import PROVIDERS, extract, check_connection
 from benchmark import run_benchmark, CASES
-from ttn import generate, inspect_template, validate
+from ttn import generate, inspect_template, validate, format_field_value
 from catalog import collect, from_zip, search, content_text, Hit
 from demo_catalog import demo_entries, demo_workbook, demo_zip
 
@@ -62,7 +62,7 @@ access_id = access_version(access_password)
 if st.session_state.get("access_verified") != access_id:
     with st.container(border=True, key="login_card"):
         st.title("Рабочий помощник Алёны")
-        st.caption("Вход в рабочее пространство подготовки ТТН · каталог 0.6")
+        st.caption("Вход в рабочее пространство подготовки ТТН · каталог 0.7")
         with st.form("login", clear_on_submit=True, border=False):
             entered = st.text_input("Пароль доступа", type="password")
             submit = st.form_submit_button("Войти", type="primary", use_container_width=True)
@@ -77,7 +77,7 @@ if st.session_state.get("access_verified") != access_id:
 
 with st.sidebar:
     st.markdown("## ТТН-помощник")
-    st.caption("Рабочий каталог Алёны · 0.6")
+    st.caption("Рабочий каталог Алёны · 0.7")
     st.divider()
     st.header("Настройки ИИ")
     provider = st.selectbox("Режим", ["Без ИИ"] + list(PROVIDERS))
@@ -317,7 +317,7 @@ with st.expander("Вставить данные заявки, партнёра �
                 for field in template.fields:
                     idx = f"value_{prefix}_{field.key}"
                     if field.key in candidates and not st.session_state.get(idx) and not st.session_state.get(f"keep_{prefix}_{field.key}"):
-                        st.session_state[idx] = candidates[field.key]["value"]
+                        st.session_state[idx] = format_field_value(field.key, candidates[field.key]["value"])
                 st.success(f"Найдено {len(candidates)} полей. Сверьте предложенные значения ниже.")
             except Exception as e:
                 st.error(str(e))
@@ -339,7 +339,10 @@ for f in template.fields:
                 value = st.text_area(f.label, key=key, height=85)
             else:
                 value = st.text_input(f.label, key=key)
-            values[f.key] = value
+            values[f.key] = format_field_value(f.key, value)
+            if values[f.key] != value.strip():
+                st.caption("В бланке (без переносов строк):")
+                st.text(values[f.key])
             if f.key in candidates:
                 data = candidates[f.key]
                 st.caption(f"ИИ: {data['source']} · «{data['evidence'][:200]}» — проверьте.")
@@ -361,7 +364,7 @@ if errors:
 else:
     st.success("Все отмеченные поля заполнены или подтверждены.")
 st.caption("Неотмеченные ячейки, включая намеренно пустые данные водителя, не изменяются. В пилоте скачивание формирует .xlsx.")
-fingerprint = hashlib.sha256(json.dumps([prefix, values, sorted(keep)], ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+fingerprint = hashlib.sha256(json.dumps(["0.7", prefix, values, sorted(keep)], ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 confirmed = st.checkbox("Проверила маршрут, реквизиты, новые значения и исходные поля, оставленные без изменений.",
                         key=f"confirmed_{prefix}_{fingerprint}")
 if st.button("Сформировать ТТН", type="primary", disabled=bool(errors) or not confirmed, use_container_width=True):

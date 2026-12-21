@@ -3,7 +3,7 @@ import json
 import unittest
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import PatternFill, Font
-from ttn import inspect_template, generate, validate, rank_templates
+from ttn import inspect_template, generate, validate, rank_templates, format_field_value
 from ai import parse_response
 
 
@@ -67,6 +67,23 @@ class TestTTN(unittest.TestCase):
         self.assertIn("N6:AA6",str(a.merged_cells))
         old=load_workbook(io.BytesIO(self.data))
         self.assertEqual(old["стр1"]["N6"].value,"Организация Тест")
+
+    def test_multiline_party_details_compact_for_print(self):
+        value = "ООО «Учебное Поле»\nИНН: 0000000000\nАдрес: г. Учебный, ул. Примерная, д. 1"
+        expected = "ООО «Учебное Поле», ИНН: 0000000000, Адрес: г. Учебный, ул. Примерная, д. 1"
+        self.assertEqual(format_field_value("organization", value), expected)
+        self.assertEqual(format_field_value("sender_стр1_L15", value), expected)
+        self.assertEqual(format_field_value("loading_address", "строка 1\nстрока 2"), "строка 1\nстрока 2")
+        self.assertEqual(format_field_value("organization", "ООО «А»,\nИНН: 0000000000"), "ООО «А», ИНН: 0000000000")
+        self.assertEqual(format_field_value("organization", expected), expected)
+        keep = {f.key for f in self.t.fields if f.key != "organization"}
+        result, changes = generate(self.t, {"organization": value}, keep)
+        after = load_workbook(io.BytesIO(result))
+        self.assertEqual(after["стр1"]["N6"].value, expected)
+        self.assertEqual(after["стр1"]["L15"].value, expected)
+        self.assertEqual(after["стр1"]["CS6"].value, "12345678")
+        self.assertEqual(len(changes), 2)
+        self.assertTrue(all(c["Стало"] == expected for c in changes))
 
     def test_explicit_keep(self):
         result,changes=generate(self.t,{},set(f.key for f in self.t.fields))
