@@ -6,6 +6,8 @@ import re
 import urllib.error
 import urllib.request
 
+import groq
+
 PROVIDERS = {
     "OpenRouter — GLM 5.3 (free)": ("https://openrouter.ai/api/v1/chat/completions", "z-ai/glm-5.3:free"),
     "OpenRouter — Gemma 4 31B (free)": ("https://openrouter.ai/api/v1/chat/completions", "google/gemma-4-31b-it:free"),
@@ -57,15 +59,64 @@ def _api_error(provider: str, status: int) -> str:
     return f"ИИ недоступен (HTTP {status}, {name}). Ручное заполнение остаётся доступным."
 
 
+def _groq_error(exc: groq.APIStatusError) -> str:
+    message = _api_error("Groq", exc.status_code)
+    if exc.status_code == 403:
+        # Report only a small, safe classification, not the response body,
+        # which may contain reflected secrets or source text.
+        content_type = exc.response.headers.get("content-type", "").lower()
+        if "text/html" in content_type:
+            message += " Ответ сервера в формате HTML, а не стандартный JSON API."
+        elif "json" in content_type:
+            message += " Получен ответ JSON API."
+        ray = exc.response.headers.get("cf-ray", "")
+        if re.fullmatch(r"[0-9a-fA-F]{16,32}(?:-[A-Z]{3})?", ray):
+            message += f" ID запроса Cloudflare: {ray}."
+        request_id = exc.response.headers.get("x-request-id", "")
+        if re.fullmatch(r"req_[a-zA-Z0-9]{8,80}", request_id):
+            message += f" ID запроса Groq: {request_id}."
+    return message
+
+
+def _groq_call(api_key: str, body: dict | None = None) -> dict:
+    """Use Groq's supported Python SDK, never retry or switch providers."""
+    try:
+        with groq.Groq(api_key=api_key,
+                       base_url="https://api.groq.com",
+                       timeout=15.0 if body is None else 60.0,
+                       max_retries=0) as client:
+            if body is None:
+                result = client.models.list()
+            else:
+                result = client.chat.completions.create(**body)
+            return result.model_dump()
+    except groq.APIStatusError as exc:
+        raise RuntimeError(_groq_error(exc)) from None
+    except groq.APIConnectionError:
+        raise RuntimeError("Не удалось связаться с Groq. Проверьте доступность сервиса и повторите позже.") from None
+    except (groq.GroqError, ValueError, TypeError, AttributeError, ImportError, OSError):
+        raise RuntimeError("Groq вернул неожиданный ответ или клиент не настроен. Проверка не завершена.") from None
+
+
 def check_connection(provider: str, api_key: str) -> tuple[bool, str]:
     """Check credentials without sending documents or requesting generation."""
     try:
         key = _credential(provider, api_key)
     except ValueError as exc:
         return False, str(exc)
-    groq = provider.startswith("Groq")
-    url = ("https://api.groq.com/openai/v1/models" if groq
-           else "https://openrouter.ai/api/v1/key")
+    is_groq = provider.startswith("Groq")
+    if is_groq:
+        try:
+            data = _groq_call(key).get("data")
+        except RuntimeError as exc:
+            return False, str(exc)
+        if not isinstance(data, list):
+            return False, "Groq вернул неожиданный список моделей. Проверка не завершена."
+        model = PROVIDERS[provider][1]
+        if not any(isinstance(item, dict) and item.get("id") == model and item.get("active") is not False for item in data):
+            return False, f"HTTP 200 (Groq): ключ принят, но модель {model} отсутствует в списке активных моделей."
+        return True, f"HTTP 200 (Groq): ключ принят, модель {model} найдена. Можно проверить извлечение данных."
+    url = "https://openrouter.ai/api/v1/key"
     request = urllib.request.Request(url, headers={"Authorization": f"Bearer {key}",
                                                 "Accept": "application/json"}, method="GET")
     try:
@@ -77,13 +128,6 @@ def check_connection(provider: str, api_key: str) -> tuple[bool, str]:
         return False, "Не удалось связаться с провайдером. Проверьте доступность сервиса и повторите позже."
     except (ValueError, KeyError, TypeError):
         return False, "Провайдер вернул неожиданный ответ. Проверка не завершена."
-    if groq:
-        if not isinstance(data, list):
-            return False, "Groq вернул неожиданный список моделей. Проверка не завершена."
-        model = PROVIDERS[provider][1]
-        if not any(isinstance(item, dict) and item.get("id") == model and item.get("active", True) for item in data):
-            return False, f"HTTP 200 (Groq): ключ принят, но модель {model} отсутствует в списке активных моделей."
-        return True, f"HTTP 200 (Groq): ключ принят, модель {model} найдена. Можно проверить извлечение данных."
     if not isinstance(data, dict):
         return False, "OpenRouter вернул неожиданный ответ о ключе. Проверка не завершена."
     return True, "HTTP 200 (OpenRouter): ключ принят. Лимит бесплатных генераций и доступность модели проверяются при извлечении данных."
@@ -194,18 +238,21 @@ def extract(provider: str, api_key: str, fields: dict[str, str],
         body["provider"] = {"data_collection": "deny", "require_parameters": True}
     if model == "z-ai/glm-5.3:free":
         body["reasoning"] = {"effort": "low"}
-    request = urllib.request.Request(
-        url, data=json.dumps(body).encode("utf-8"),
-        headers={"Authorization": f"Bearer {api_key.strip()}", "Content-Type": "application/json"},
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=60) as r:
-            response = json.loads(r.read(2_000_000))
-    except urllib.error.HTTPError as e:
-        raise RuntimeError(_api_error(provider, e.code)) from None
-    except (urllib.error.URLError, TimeoutError):
-        raise RuntimeError("Не удалось связаться с ИИ. Попробуйте позже или заполните вручную.") from None
+    if provider.startswith("Groq"):
+        response = _groq_call(api_key, body)
+    else:
+        request = urllib.request.Request(
+            url, data=json.dumps(body).encode("utf-8"),
+            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=60) as r:
+                response = json.loads(r.read(2_000_000))
+        except urllib.error.HTTPError as e:
+            raise RuntimeError(_api_error(provider, e.code)) from None
+        except (urllib.error.URLError, TimeoutError):
+            raise RuntimeError("Не удалось связаться с ИИ. Попробуйте позже или заполните вручную.") from None
     try:
         choice = response["choices"][0]
         if choice.get("finish_reason") not in (None, "stop"):

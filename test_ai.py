@@ -3,25 +3,44 @@ import io
 import urllib.error
 import unittest
 from unittest.mock import patch
+import groq
+import httpx
 from ai import PROVIDERS, parse_response, _response_format, check_connection, extract
 from benchmark import FIELDS, CASES, score_case, run_benchmark
 
 
+REAL_GROQ = groq.Groq
+
+
 class TestAI(unittest.TestCase):
+    def groq_transport(self, handler):
+        # Exercise the actual SDK and its HTTP serialization without contacting
+        # the provider, sending secrets or consuming live requests.
+        def client(**kwargs):
+            return REAL_GROQ(**kwargs, http_client=httpx.Client(
+                transport=httpx.MockTransport(handler), trust_env=False))
+        return patch("ai.groq.Groq", side_effect=client)
+
     def test_groq_connection_without_generation(self):
         provider = "Groq (бесплатный лимит)"
-        with patch("ai.urllib.request.urlopen", return_value=io.BytesIO(b'{"data":[{"id":"openai/gpt-oss-20b"}]}')) as urlopen:
+        requests = []
+        def handler(request):
+            requests.append(request)
+            return httpx.Response(200, json={"object":"list", "data":[{"id":"openai/gpt-oss-20b", "active":True}]})
+        with self.groq_transport(handler) as factory:
             ok, result = check_connection(provider, "dummy")
-            request = urlopen.call_args.args[0]
             self.assertTrue(ok)
             self.assertIn("HTTP 200", result)
-            self.assertEqual(request.get_method(), "GET")
-            self.assertEqual(request.full_url, "https://api.groq.com/openai/v1/models")
-            self.assertEqual(request.get_header("Authorization"), "Bearer dummy")
-            self.assertIsNone(request.data)
+            self.assertEqual(factory.call_args.kwargs["max_retries"], 0)
+            self.assertEqual(len(requests), 1)
+            request = requests[0]
+            self.assertEqual(request.method, "GET")
+            self.assertEqual(str(request.url), "https://api.groq.com/openai/v1/models")
+            self.assertEqual(request.headers["Authorization"], "Bearer dummy")
+            self.assertEqual(request.content, b"")
 
     def test_groq_model_not_available(self):
-        with patch("ai.urllib.request.urlopen", return_value=io.BytesIO(b'{"data":[{"id":"openai/gpt-oss-20b","active":false}]}')):
+        with self.groq_transport(lambda req: httpx.Response(200, json={"object":"list", "data":[{"id":"openai/gpt-oss-20b","active":False}]})):
             ok, result = check_connection("Groq (бесплатный лимит)", "dummy")
         self.assertFalse(ok)
         self.assertIn("ключ принят", result)
@@ -40,8 +59,11 @@ class TestAI(unittest.TestCase):
         provider = "Groq (бесплатный лимит)"
         for code, expected in [(401, "ключ не принят"), (403, "доступ запрещён"), (429, "Limits в Groq Console")]:
             with self.subTest(code=code):
-                error = urllib.error.HTTPError("https://api.groq.com/", code, "sensitive-dummy", {}, io.BytesIO(b"sensitive-dummy"))
-                with patch("ai.urllib.request.urlopen", side_effect=error):
+                requests = []
+                def handler(request):
+                    requests.append(request)
+                    return httpx.Response(code, json={"error":{"message":"sensitive-dummy", "type":"error"}})
+                with self.groq_transport(handler):
                     ok, result = check_connection(provider, "dummy")
                     self.assertFalse(ok)
                     self.assertIn(f"HTTP {code}", result)
@@ -50,18 +72,45 @@ class TestAI(unittest.TestCase):
                     with self.assertRaises(RuntimeError) as caught:
                         extract(provider, "dummy", {"okpo":"ОКПО"}, {"1С":"ОКПО 12345678"})
                     self.assertEqual(str(caught.exception), result)
+                self.assertEqual(len(requests), 2)
+
+    def test_groq_html_error_is_safe(self):
+        with self.groq_transport(lambda req: httpx.Response(403, text="<html>sensitive-dummy</html>", headers={"Content-Type":"text/html", "CF-Ray":"fedcba9876543210-ABC", "X-Request-ID":"dummy-secret"})):
+            ok, result = check_connection("Groq (бесплатный лимит)", "dummy")
+        self.assertFalse(ok)
+        self.assertIn("HTML", result)
+        self.assertIn("fedcba9876543210-ABC", result)
+        self.assertNotIn("sensitive-dummy", result)
+        self.assertNotIn("dummy-secret", result)
+
+    def test_groq_extraction_with_real_sdk_transport(self):
+        requests = []
+        def handler(request):
+            requests.append(request)
+            return httpx.Response(200, json={"id":"mock", "object":"chat.completion", "created":0, "model":"openai/gpt-oss-20b", "choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":json.dumps({"fields":{"okpo":{"value":"12345678","source":"1С","evidence":"ОКПО 12345678"}}})}}]})
+        with self.groq_transport(handler):
+            result = extract("Groq (бесплатный лимит)", "dummy", {"okpo":"ОКПО"}, {"1С":"ОКПО 12345678"})
+        self.assertEqual(result["okpo"]["value"], "12345678")
+        self.assertEqual(len(requests), 1)
+        self.assertEqual(requests[0].method, "POST")
+        self.assertEqual(str(requests[0].url), "https://api.groq.com/openai/v1/chat/completions")
+        body = json.loads(requests[0].content)
+        self.assertEqual(body["model"], "openai/gpt-oss-20b")
+        self.assertEqual(body["response_format"], {"type":"json_object"})
+        self.assertNotIn("dummy", requests[0].content.decode())
 
     def test_wrong_provider_and_invalid_token(self):
-        with patch("ai.urllib.request.urlopen") as urlopen:
+        with patch("ai.urllib.request.urlopen") as urlopen, patch("ai.groq.Groq") as groq_factory:
             for provider, key in [("Groq (бесплатный лимит)", "sk-or-dummy"), ("OpenRouter — GLM 5.3 (free)", "gsk_dummy"), ("Groq (бесплатный лимит)", "Bearer dummy"), ("Groq (бесплатный лимит)", "dummy\nkey")]:
                 with self.subTest(provider=provider):
                     ok, result = check_connection(provider, key)
                     self.assertFalse(ok)
                     self.assertNotIn(key, result)
             urlopen.assert_not_called()
+            groq_factory.assert_not_called()
 
     def test_unexpected_provider_response(self):
-        with patch("ai.urllib.request.urlopen", return_value=io.BytesIO(b'not JSON')):
+        with self.groq_transport(lambda req: httpx.Response(200, text="not JSON")):
             ok, result = check_connection("Groq (бесплатный лимит)", "dummy")
         self.assertFalse(ok)
         self.assertIn("Проверка не завершена", result)

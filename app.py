@@ -62,7 +62,7 @@ access_id = access_version(access_password)
 if st.session_state.get("access_verified") != access_id:
     with st.container(border=True, key="login_card"):
         st.title("Рабочий помощник Алёны")
-        st.caption("Вход в рабочее пространство подготовки ТТН · каталог 0.4")
+        st.caption("Вход в рабочее пространство подготовки ТТН · каталог 0.5")
         with st.form("login", clear_on_submit=True, border=False):
             entered = st.text_input("Пароль доступа", type="password")
             submit = st.form_submit_button("Войти", type="primary", use_container_width=True)
@@ -77,20 +77,23 @@ if st.session_state.get("access_verified") != access_id:
 
 with st.sidebar:
     st.markdown("## ТТН-помощник")
-    st.caption("Рабочий каталог Алёны · 0.4")
+    st.caption("Рабочий каталог Алёны · 0.5")
     st.divider()
     st.header("Настройки ИИ")
     provider = st.selectbox("Режим", ["Без ИИ"] + list(PROVIDERS))
     if provider != "Без ИИ":
         secret_name = "OPENROUTER_API_KEY" if provider.startswith("OpenRouter") else "GROQ_API_KEY"
         configured = get_secret(secret_name)
-        if configured:
+        override_key = bool(configured) and st.checkbox("Использовать другой ключ в этом сеансе", key=f"override_{secret_name}")
+        if configured and not override_key:
             st.success("API-ключ настроен администратором")
             api_key = configured
         else:
             api_key = st.text_input("API-ключ", type="password", key=f"api_{secret_name}",
                                     help="Вставьте ключ выбранного провайдера без кавычек и слова Bearer. Для постоянной работы задайте его в Secrets.")
         st.caption("Выбрана бесплатная модель: " + PROVIDERS[provider][1])
+        if provider.startswith("Groq"):
+            st.caption("Подключение: официальный клиент Groq.")
         st.caption("Без автоматического платного переключения.")
         if st.button("Проверить API-ключ", disabled=not api_key.strip(), use_container_width=True):
             with st.spinner("Проверяем подключение…"):
