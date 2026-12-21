@@ -1,10 +1,12 @@
 import io
+import re
 import unittest
 import zipfile
 from demo_catalog import demo_entries, demo_workbook, demo_zip
 from catalog import Entry, search, collect, from_zip, content_text
 from ttn import inspect_template, generate
 from openpyxl import load_workbook
+from openpyxl.cell.rich_text import CellRichText, TextBlock
 
 
 class TestCatalog(unittest.TestCase):
@@ -49,15 +51,53 @@ class TestCatalog(unittest.TestCase):
     def test_demo_download_roundtrip(self):
         for variant in ['ПРОВОЗ','декл СВС']:
             e=next(e for e in self.entries if e.variant==variant)
-            t=inspect_template(e.name,demo_workbook(e))
+            source=demo_workbook(e)
+            t=inspect_template(e.name,source)
             self.assertEqual(len(t.fields),6 if variant=='ПРОВОЗ' else 2)
             fields={f.key:'Новый учебный текст' for f in t.fields}
             if 'okpo' in fields:fields['okpo']='00000001'
             if 'manager_phone' in fields:fields['manager_phone']='+7 (000) 000-00-02'
             data,changes=generate(t,fields,set())
             self.assertEqual(len(changes),10 if variant=='ПРОВОЗ' else 4)
-            b=load_workbook(io.BytesIO(data)); self.assertEqual(b['стр1']['N34'].value,'=1+1');self.assertIsNone(b['стр1']['N30'].value)
-            self.assertIn('УЧЕБНЫЙ',b['стр1']['A1'].value)
+            b=load_workbook(io.BytesIO(data),rich_text=True)
+            original=load_workbook(io.BytesIO(source),rich_text=True)
+            self.assertEqual(b.sheetnames,['стр1','стр2'])
+            self.assertIsNone(b['стр1']['K11'].value) # driver
+            self.assertIsNone(b['стр1']['CK60'].value) # driver's signature
+            self.assertIn('УЧЕБНЫЙ',b['стр1']['DD1'].value)
+            self.assertIn('УЧЕБНЫЙ',b['стр2']['DD1'].value)
+            self.assertIn(e.route,b['стр1']['P21'].value)
+            self.assertEqual(b['стр1']['B11'].value,'Водитель')
+            self.assertEqual(b['стр1']['AS38'].value,'Масса, кг')
+            targets={(target.sheet,target.address) for f in t.fields for target in f.targets}
+            for sheet in original:
+                after=b[sheet.title]
+                self.assertGreater(len(sheet.merged_cells.ranges),100)
+                self.assertEqual(set(str(x) for x in sheet.merged_cells.ranges),set(str(x) for x in after.merged_cells.ranges))
+                self.assertEqual(sheet.print_area,after.print_area)
+                self.assertTrue(after.sheet_properties.pageSetUpPr.fitToPage)
+                self.assertEqual(after.page_setup.fitToWidth,1)
+                self.assertEqual(after.page_setup.fitToHeight,1)
+                for row in sheet:
+                    for cell in row:
+                        if (sheet.title,cell.coordinate) not in targets:
+                            self.assertEqual(str(cell.value),str(after[cell.coordinate].value))
+            if variant=='декл СВС':
+                for addr in ('N6','O13','L15'):
+                    value=b['стр1'][addr].value
+                    self.assertIsInstance(value,CellRichText)
+                    self.assertEqual(str(value),str(original['стр1'][addr].value).replace('+7 (000) 000-00-01','+7 (000) 000-00-02'))
+                    self.assertTrue(any(isinstance(run,TextBlock) and run.text=='+7 (000) 000-00-02' and run.font.color.rgb[-6:]=='FF0000' for run in value))
+            b.close(); original.close()
+
+    def test_sanitized_full_forms(self):
+        for variant in ('ПРОВОЗ','декл СВС'):
+            e=next(e for e in self.entries if e.variant==variant)
+            with zipfile.ZipFile(io.BytesIO(demo_workbook(e))) as z:
+                raw=z.read('xl/sharedStrings.xml').decode('utf-8')
+                self.assertNotIn('__DEMO_',raw)
+                self.assertTrue(all(set(inn)=={'0'} for inn in re.findall(r'ИНН\s+(\d+)',raw)))
+                self.assertFalse(any('externalLink' in name or 'vbaProject' in name for name in z.namelist()))
 
     def test_zip_nested_and_traversal(self):
         data=demo_workbook(self.entries[0]); b=io.BytesIO()

@@ -14,6 +14,7 @@ from typing import Any
 import xlrd
 from openpyxl import load_workbook
 from openpyxl.cell.cell import MergedCell
+from openpyxl.cell.rich_text import CellRichText, TextBlock
 from openpyxl.utils import get_column_letter
 
 
@@ -250,6 +251,31 @@ def _convert_xls(data: bytes) -> bytes:
         return result.read_bytes()
 
 
+def _replace_phone_rich(value, match: re.Match, replacement: str):
+    """Keep the original rich-text runs, including the red phone font."""
+    if not isinstance(value, CellRichText):
+        return str(value)[:match.start()] + replacement + str(value)[match.end():]
+    output = []
+    offset = 0
+    inserted = False
+    for block in value:
+        text = str(block)
+        end = offset + len(text)
+        def fragment(s):
+            if s:
+                output.append(TextBlock(block.font, s) if isinstance(block, TextBlock) else s)
+        if end <= match.start() or offset >= match.end():
+            fragment(text)
+        else:
+            fragment(text[:max(0, match.start()-offset)])
+            if not inserted:
+                fragment(replacement)
+                inserted = True
+            fragment(text[max(0, match.end()-offset):])
+        offset = end
+    return CellRichText(output)
+
+
 def generate(template: Template, values: dict[str, str], keep: set[str]) -> tuple[bytes, list[dict]]:
     errors = validate(template.fields, values, keep)
     if errors:
@@ -274,7 +300,9 @@ def generate(template: Template, values: dict[str, str], keep: set[str]) -> tupl
                 if not match:
                     raise ValueError(f"{target.sheet}!{target.address}: телефон не найден.")
                 after = before[:match.start()] + value + before[match.end():]
-            cell.value = after
+                cell.value = _replace_phone_rich(cell.value, match, value)
+            else:
+                cell.value = after
             # Treat user/AI strings as text even if they look like Excel formulas.
             cell.data_type = "s"
             changes.append({"Поле": f.label, "Ячейка": f"{target.sheet}!{target.address}",

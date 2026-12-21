@@ -62,7 +62,7 @@ access_id = access_version(access_password)
 if st.session_state.get("access_verified") != access_id:
     with st.container(border=True, key="login_card"):
         st.title("Рабочий помощник Алёны")
-        st.caption("Вход в рабочее пространство подготовки ТТН · каталог 0.5")
+        st.caption("Вход в рабочее пространство подготовки ТТН · каталог 0.6")
         with st.form("login", clear_on_submit=True, border=False):
             entered = st.text_input("Пароль доступа", type="password")
             submit = st.form_submit_button("Войти", type="primary", use_container_width=True)
@@ -77,7 +77,7 @@ if st.session_state.get("access_verified") != access_id:
 
 with st.sidebar:
     st.markdown("## ТТН-помощник")
-    st.caption("Рабочий каталог Алёны · 0.5")
+    st.caption("Рабочий каталог Алёны · 0.6")
     st.divider()
     st.header("Настройки ИИ")
     provider = st.selectbox("Режим", ["Без ИИ"] + list(PROVIDERS))
@@ -152,14 +152,14 @@ with st.container(border=True, key="catalog_source_panel"):
     issues = []
     if source == "Учебная папка (224 Excel)":
         entries = demo_entries()
-        st.info("Учебная симуляция: 224 вымышленных бланка, в том числе 12 в папке «Деметра Трейдинг». Реальных реквизитов нет. Файлы не предназначены для перевозки.")
+        st.info("Учебная симуляция: 224 полноценных двухсторонних бланка СП-31 на основе обезличенных образцов Алёны (12 в папке «Деметра Трейдинг»). Разметка и оформление сохранены; реквизиты вымышлены. Не для перевозки.")
         with st.expander("Посмотреть и скачать учебную папку"):
             st.caption("Здесь можно проверить загрузку той же структуры с компьютера. Распакуйте ZIP и выберите общую папку целиком.")
             if st.button("Подготовить ZIP с 224 учебными Excel"):
                 with st.spinner("Создаём учебные файлы…"):
-                    st.session_state["demo_zip"] = demo_zip()
-            if "demo_zip" in st.session_state:
-                st.download_button("Скачать учебную папку (.zip)", st.session_state["demo_zip"], file_name="УЧЕБНАЯ_папка_ТТН.zip", mime="application/zip")
+                    st.session_state["demo_zip_sp31"] = demo_zip()
+            if "demo_zip_sp31" in st.session_state:
+                st.download_button("Скачать учебную папку СП-31 (.zip)", st.session_state["demo_zip_sp31"], file_name="УЧЕБНАЯ_папка_ТТН_СП-31.zip", mime="application/zip")
     elif source == "Рабочая папка целиком":
         st.caption("Выберите корневую папку «Общие ТТН», а не конкретный файл. Excel из вложенных папок попадут в каталог автоматически. Путь сохраняется относительно выбранной папки. Excel загружаются на сервер приложения для текущего сеанса, не в GitHub.")
         uploads = st.file_uploader("Выберите папку с ТТН", type=["xls", "xlsx"], accept_multiple_files="directory", key="folder_upload")
@@ -280,6 +280,8 @@ except Exception as exc:
     st.error(f"Не удалось прочитать выбранный Excel: {exc}"); st.stop()
 if is_demo:
     st.warning("Учебный режим. Не используйте скачанную копию как производственную ТТН.")
+    st.download_button("Скачать исходный учебный бланк для сравнения", data, file_name=f"Исходный_{entry.name}",
+                       mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" if entry.name.lower().endswith('.xlsx') else "application/vnd.ms-excel")
 for warning in template.warnings:
     st.warning(warning)
 if not template.fields:
