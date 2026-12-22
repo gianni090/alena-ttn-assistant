@@ -68,6 +68,46 @@ static class TestHelper {
             Check(viaFile.Copied==1 && viaFile.Linked==1 && viaFile.Links==1,"Direct XLS shortcut");
             Check(File.Exists(Path.Combine(viaFile.Folder,"Единственная ТТН.xls")),"Direct shortcut alias");
             Console.WriteLine("PASS: single workbook shortcut directly as root.");
+            var singleBook=new Builder(ext,output,s=>{},()=>false).Run();
+            Check(singleBook.Copied==1 && singleBook.Links==0,"Direct workbook failed");
+            bool missingRejected=false;
+            try { new Builder(Path.Combine(input,"Нет файла.lnk"),output,s=>{},()=>false).Run(); }
+            catch(IOException) { missingRejected=true; }
+            Check(missingRejected,"Broken root link was accepted");
+            string txt=Path.Combine(basePath,"Неподдерживаемый.txt");
+            File.WriteAllText(txt,"only data");
+            string unsupported=Path.Combine(basePath,"Другой ярлык.lnk");
+            Link(unsupported,txt);
+            bool unsupportedRejected=false;
+            try { new Builder(unsupported,output,s=>{},()=>false).Run(); }
+            catch(IOException) { unsupportedRejected=true; }
+            Check(unsupportedRejected,"Non-workbook root was accepted");
+            LocalCheck.Run(Path.GetFullPath(@"demo_forms\provoz.xlsx"),basePath);
+            Console.WriteLine("PASS: offline self-test with real XLSX, unsupported and missing targets.");
+            using(var form=new MainWindow()) {
+                form.Show();
+                System.Windows.Forms.Application.DoEvents();
+                Check(form.AllowDrop && form.Text.Contains("1.1"),"Window or drag/drop initialization failed");
+                var flags=BindingFlags.Instance | BindingFlags.NonPublic;
+                var box=(System.Windows.Forms.TextBox)typeof(MainWindow).GetField("path",flags).GetValue(form);
+                var button=(System.Windows.Forms.Button)typeof(MainWindow).GetField("build",flags).GetValue(form);
+                var copy=(System.Windows.Forms.Button)typeof(MainWindow).GetField("copy",flags).GetValue(form);
+                var fileData=new System.Windows.Forms.DataObject(System.Windows.Forms.DataFormats.FileDrop,new string[]{desktop});
+                var args=new System.Windows.Forms.DragEventArgs(fileData,0,0,0,System.Windows.Forms.DragDropEffects.Copy,System.Windows.Forms.DragDropEffects.Copy);
+                typeof(System.Windows.Forms.Control).GetMethod("OnDragDrop",flags).Invoke(form,new object[]{args});
+                Check(box.Text==desktop && button.Visible && button.Enabled,"Desktop drag event failed");
+                button.PerformClick();
+                var until=DateTime.UtcNow.AddSeconds(12);
+                while(!button.Enabled && DateTime.UtcNow<until) {
+                    System.Windows.Forms.Application.DoEvents();
+                    System.Threading.Thread.Sleep(25);
+                }
+                Check(copy.Enabled && copy.Visible,"Window could not finish preparation");
+                var result=(Result)typeof(MainWindow).GetField("result",flags).GetValue(form);
+                Check(result.Linked==1 && result.Copied==1 && File.Exists(Path.Combine(result.Folder,"ПРОВОЗ.xls")),"UI result failed");
+                Console.WriteLine("PASS: Windows Forms launch, drag input, background preparation, copy ready.");
+                form.Close();
+            }
             Console.WriteLine("PASS: real Windows shortcuts, directory links, cyclic links, broken links, duplicate names, originals, cancellation.");
         } finally { Directory.Delete(basePath,true); }
     }
