@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import hashlib
+import io
+from zipfile import ZipFile, ZIP_DEFLATED
 import json
 import os
 from pathlib import Path
@@ -81,7 +83,7 @@ access_id = access_version(access_password)
 if st.session_state.get("access_verified") != access_id:
     with st.container(border=True, key="login_card"):
         st.title("Рабочий помощник Алёны")
-        st.caption("Вход в рабочее пространство подготовки ТТН · каталог 0.14")
+        st.caption("Вход в рабочее пространство подготовки ТТН · каталог 0.15")
         with st.form("login", clear_on_submit=True, border=False):
             entered = st.text_input("Пароль доступа", type="password")
             submit = st.form_submit_button("Войти", type="primary", width="stretch")
@@ -96,7 +98,7 @@ if st.session_state.get("access_verified") != access_id:
 
 with st.sidebar:
     st.markdown("## ТТН-помощник")
-    st.caption("Рабочий каталог Алёны · 0.14")
+    st.caption("Рабочий каталог Алёны · 0.15")
     st.divider()
     with st.expander("Настройки ИИ"):
         provider = st.selectbox("Режим", ["Без ИИ"] + list(PROVIDERS))
@@ -295,6 +297,20 @@ with st.container(border=True, key="catalog_source_panel"):
             st.write("Выберите «Общие ТТН» целиком. Вложенные папки попадут в поиск автоматически.")
             st.caption("Браузер передаст сайту названия, относительные пути и размеры файлов. Содержимое одного Excel передаётся только по кнопке «Открыть бланк». Оригинал остаётся в папке.")
         entries = select_folder()
+        with st.expander("В папке есть ярлыки? Помощник Windows"):
+            st.write("Если в общей папке есть ярлыки Excel или папок (.lnk), сначала подготовьте настоящие файлы на рабочем компьютере. Помощник автоматически найдёт оригиналы и создаст локальные копии с сохранением структуры. Исходники не изменяются.")
+            helper_dir = Path(__file__).resolve().parent / "windows-helper"
+            helper_files = ("Start_TTN.cmd", "TTNHelper.cs", "ИНСТРУКЦИЯ.txt")
+            if all((helper_dir / name).is_file() for name in helper_files):
+                helper_zip = io.BytesIO()
+                with ZipFile(helper_zip, "w", ZIP_DEFLATED) as z:
+                    for name in helper_files:
+                        z.write(helper_dir / name, name)
+                st.download_button("Скачать помощник Windows", helper_zip.getvalue(), file_name="TTN_Windows_Helper.zip", mime="application/zip", on_click="ignore")
+                st.markdown("1. Распакуйте ZIP и запустите Start_TTN.cmd.\n2. Выберите исходную папку, нажмите «Подготовить папку».\n3. Скопируйте путь из помощника и вставьте его в адресную строку окна «Выбрать папку с ТТН» на сайте.")
+                st.caption("Если недоступные ярлыки остались, помощник покажет их в отчёте. Обновляйте локальную копию после изменения исходной папки. Нужен Windows и доступ к оригиналам.")
+            else:
+                st.caption("Помощник ещё обновляется. Повторите после завершения развёртывания.")
         if not entries:
             with st.expander("Как выбрать сетевую папку"):
                 st.write("Откройте «Общие ТТН» через привычный ярлык в Проводнике. Нажмите Ctrl + L и Ctrl + C. В окне выбора папки вставьте путь в адресную строку, нажмите Enter и подтвердите выбор. Браузер может запросить разрешение на чтение файлов.")
