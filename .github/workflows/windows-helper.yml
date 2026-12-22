@@ -1,0 +1,28 @@
+name: Windows TTN helper
+on:
+  push:
+    paths:
+      - 'windows-helper/**'
+      - '.github/workflows/windows-helper.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile native helper and test real shortcuts
+        shell: powershell
+        run: |
+          $csc = "$env:SystemRoot\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+          & $csc /nologo /codepage:65001 /target:winexe /reference:System.dll,System.Core.dll,System.Drawing.dll,System.Windows.Forms.dll /out:TTNHelper.exe windows-helper\TTNHelper.cs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $csc /nologo /codepage:65001 /target:exe /main:TestHelper /reference:System.dll,System.Core.dll,System.Drawing.dll,System.Windows.Forms.dll /out:TestHelper.exe windows-helper\TTNHelper.cs windows-helper\TestHelper.cs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & .\TestHelper.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TTNHelper-Windows
+          path: TTNHelper.exe
