@@ -28,23 +28,45 @@ namespace AlenaTTN {
         }
     }
 
-    // Only Windows shell-link metadata is read. No shortcut is launched.
+    // Native Unicode Windows shell-link API. Load and inspect only; never Resolve or execute.
+    [ComImport, Guid("00021401-0000-0000-C000-000000000046")]
+    internal class ShellLink {}
+    [ComImport, Guid("000214F9-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    internal interface IShellLinkW {
+        void GetPath([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder file, int length, IntPtr findData, uint flags);
+        void GetIDList(out IntPtr list);
+        void SetIDList(IntPtr list);
+        void GetDescription([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder text, int length);
+        void SetDescription([MarshalAs(UnmanagedType.LPWStr)] string text);
+        void GetWorkingDirectory([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder directory, int length);
+        void SetWorkingDirectory([MarshalAs(UnmanagedType.LPWStr)] string directory);
+        void GetArguments([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder text, int length);
+        void SetArguments([MarshalAs(UnmanagedType.LPWStr)] string text);
+        void GetHotkey(out short hotkey);
+        void SetHotkey(short hotkey);
+        void GetShowCmd(out int command);
+        void SetShowCmd(int command);
+        void GetIconLocation([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder file, int length, out int index);
+        void SetIconLocation([MarshalAs(UnmanagedType.LPWStr)] string file, int index);
+        void SetRelativePath([MarshalAs(UnmanagedType.LPWStr)] string file, uint reserved);
+        void Resolve(IntPtr window, uint flags);
+        void SetPath([MarshalAs(UnmanagedType.LPWStr)] string file);
+    }
     internal static class Shortcuts {
         public static string Target(string path) {
-            object shell = null, link = null;
+            var obj = new ShellLink();
             try {
-                Type type = Type.GetTypeFromProgID("WScript.Shell", true);
-                shell = Activator.CreateInstance(type);
-                link = type.InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, shell, new object[]{path});
-                string target = Convert.ToString(link.GetType().InvokeMember("TargetPath", BindingFlags.GetProperty, null, link, null));
+                var persist=(System.Runtime.InteropServices.ComTypes.IPersistFile)obj;
+                persist.Load(path,0);
+                var link=(IShellLinkW)obj;
+                var buffer=new StringBuilder(32768);
+                link.GetPath(buffer,buffer.Capacity,IntPtr.Zero,4); // SLGP_RAWPATH
+                if(buffer.Length==0) link.GetPath(buffer,buffer.Capacity,IntPtr.Zero,0);
+                string target=Environment.ExpandEnvironmentVariables(buffer.ToString());
                 if (String.IsNullOrWhiteSpace(target)) throw new IOException("Цель ярлыка не определена.");
-                target = Environment.ExpandEnvironmentVariables(target);
                 if (!Path.IsPathRooted(target)) target = Path.Combine(Path.GetDirectoryName(path), target);
                 return Path.GetFullPath(target);
-            } finally {
-                if (link != null && Marshal.IsComObject(link)) Marshal.FinalReleaseComObject(link);
-                if (shell != null && Marshal.IsComObject(shell)) Marshal.FinalReleaseComObject(shell);
-            }
+            } finally { Marshal.FinalReleaseComObject(obj); }
         }
     }
     internal sealed class Builder {
