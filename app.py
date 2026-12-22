@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import base64
 import io
 from zipfile import ZipFile, ZIP_DEFLATED
 import json
@@ -300,16 +301,18 @@ with st.container(border=True, key="catalog_source_panel"):
         with st.expander("В папке есть ярлыки? Помощник Windows"):
             st.write("Если в общей папке есть ярлыки Excel или папок (.lnk), сначала подготовьте настоящие файлы на рабочем компьютере. Помощник автоматически найдёт оригиналы и создаст локальные копии с сохранением структуры. Исходники не изменяются.")
             helper_dir = Path(__file__).resolve().parent / "windows-helper"
-            helper_files = ("Start_TTN.cmd", "TTNHelper.cs", "ИНСТРУКЦИЯ.txt")
-            if all((helper_dir / name).is_file() for name in helper_files):
+            try:
+                executable = base64.b64decode((helper_dir / "TTNHelper.exe.b64").read_text(encoding="ascii").strip(), validate=True)
+                if hashlib.sha256(executable).hexdigest() != "ac899f972a3b720f9aec0a907735bf00d798cc7414eb34da3dca9ed966334db0":
+                    raise ValueError("Invalid helper build")
                 helper_zip = io.BytesIO()
                 with ZipFile(helper_zip, "w", ZIP_DEFLATED) as z:
-                    for name in helper_files:
-                        z.write(helper_dir / name, name)
+                    z.writestr("TTNHelper.exe", executable)
+                    z.write(helper_dir / "ИНСТРУКЦИЯ.txt", "ИНСТРУКЦИЯ.txt")
                 st.download_button("Скачать помощник Windows", helper_zip.getvalue(), file_name="TTN_Windows_Helper.zip", mime="application/zip", on_click="ignore")
-                st.markdown("1. Распакуйте ZIP и запустите Start_TTN.cmd.\n2. Выберите исходную папку, нажмите «Подготовить папку».\n3. Скопируйте путь из помощника и вставьте его в адресную строку окна «Выбрать папку с ТТН» на сайте.")
-                st.caption("Если недоступные ярлыки остались, помощник покажет их в отчёте. Обновляйте локальную копию после изменения исходной папки. Нужен Windows и доступ к оригиналам.")
-            else:
+                st.markdown("1. Распакуйте ZIP и запустите TTNHelper.exe.\n2. Выберите исходную папку, нажмите «Подготовить папку».\n3. Скопируйте путь из помощника и вставьте его в адресную строку окна «Выбрать папку с ТТН» на сайте.")
+                st.caption("Если недоступные ярлыки остались, помощник покажет их в отчёте. Обновляйте локальную копию после изменения исходной папки. Нужен Windows и доступ к оригиналам. EXE без цифровой подписи; если запуск блокируется политикой компании, обратитесь к администратору.")
+            except (OSError, ValueError):
                 st.caption("Помощник ещё обновляется. Повторите после завершения развёртывания.")
         if not entries:
             with st.expander("Как выбрать сетевую папку"):
