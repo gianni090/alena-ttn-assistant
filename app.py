@@ -11,12 +11,22 @@ from pathlib import Path
 import streamlit as st
 
 from access import is_configured, verify_password, access_version
-from ai import PROVIDERS, extract, check_connection
-from ttn import generate, inspect_template, validate, format_field_value
 # Streamlit can retain imported modules from the previous GitHub release.
 # Verify the catalog API before importing its names and dependent benchmarks.
 st.set_page_config(page_title="ТТН | Алёна", page_icon="📄", layout="wide")
 try:
+    import importlib
+    import ttn
+    import ai
+    # Hot deployments must not use a previous color-only field parser.
+    for module, attribute in ((ttn,"FIELD_MAP_RELEASE"),(ai,"FIELD_RULES_RELEASE")):
+        if getattr(module,attribute,None)!="0.16":
+            importlib.invalidate_caches()
+            importlib.reload(module)
+        if getattr(module,attribute,None)!="0.16":
+            raise ImportError("Обновление распознавания полей ещё не завершено.")
+    from ai import PROVIDERS, extract, check_connection
+    from ttn import generate, inspect_template, validate, format_field_value, manual_candidates, add_manual_fields, MANUAL_ROLES
     from catalog_runtime import RELEASE, ensure_catalog_current
     refreshed_catalog = ensure_catalog_current()
     from catalog import collect, from_zip, from_manifest, verify_manifest_upload, search, content_text, auto_choice, route_query, Hit, SearchIndex, interpret, is_simulated_workbook
@@ -84,7 +94,7 @@ access_id = access_version(access_password)
 if st.session_state.get("access_verified") != access_id:
     with st.container(border=True, key="login_card"):
         st.title("Рабочий помощник Алёны")
-        st.caption("Вход в рабочее пространство подготовки ТТН · каталог 0.15")
+        st.caption("Вход в рабочее пространство подготовки ТТН · каталог 0.16")
         with st.form("login", clear_on_submit=True, border=False):
             entered = st.text_input("Пароль доступа", type="password")
             submit = st.form_submit_button("Войти", type="primary", width="stretch")
@@ -99,7 +109,7 @@ if st.session_state.get("access_verified") != access_id:
 
 with st.sidebar:
     st.markdown("## ТТН-помощник")
-    st.caption("Рабочий каталог Алёны · 0.15")
+    st.caption("Рабочий каталог Алёны · 0.16")
     st.divider()
     with st.expander("Настройки ИИ"):
         provider = st.selectbox("Режим", ["Без ИИ"] + list(PROVIDERS))
@@ -682,15 +692,55 @@ except Exception as exc:
     st.error(f"Не удалось прочитать выбранный Excel: {exc}"); st.stop()
 if is_demo:
     st.warning("Симуляция. Не используйте этот бланк для реальной перевозки.")
+# Choose the variant only when the file name did not reliably identify it.
+# The field map requires verified captions and merged cells, not colors.
+if template.variant == "Другой шаблон" and template.layout_recognized:
+    selected_type = st.selectbox("Вариант ТТН", ["Укажите вариант", "ПРОВОЗ", "декл СВС"],
+                                 key="variant_" + template.id)
+    if selected_type != "Укажите вариант":
+        template = inspect_template(entry.name, data, selected_type)
+    else:
+        st.info("Структура СП-31 найдена. Укажите вариант, чтобы определить, какие реквизиты меняются.")
+        st.stop()
 for warning in template.warnings:
     st.warning(warning)
+if template.detection == "structure":
+    st.caption("Поля определены по подписям и структуре бланка. Цвет ячеек не важен.")
+# Unfamiliar layouts and ambiguous fields can still be handled by the
+# operator, rather than silently writing into unverified coordinates.
+allow_manual = st.checkbox("Указать дополнительные поля вручную" if template.fields else
+                           "Настроить поля этого бланка вручную", value=not template.fields,
+                           key="manual_open_" + template.id + template.variant)
+if allow_manual:
+    with st.expander("Настройка полей", expanded=not template.fields):
+        st.caption("Выберите нужный реквизит и ячейки из исходного бланка. "
+                   "Один реквизит будет записан во все явно выбранные ячейки. "
+                   "Не выбирайте поля водителя, получателя, подписи или постоянные реквизиты.")
+        try:
+            options = manual_candidates(template)
+            selected_roles = st.multiselect("Какие данные нужно изменить?", list(MANUAL_ROLES),
+                    format_func=MANUAL_ROLES.get,key="manual_roles_"+template.id+template.variant)
+            selections = []
+            for role in selected_roles:
+                indices = [i for i,t in enumerate(options) if role!="manager_phone" or t.original]
+                chosen = st.multiselect(MANUAL_ROLES[role], indices,
+                    format_func=lambda i: f"{options[i].sheet}!{options[i].address} — {options[i].original[:110] or '(пустая ячейка)'}",
+                    key="manual_cells_"+template.id+template.variant+role)
+                selections.extend((role,options[i]) for i in chosen)
+            if selections:
+                template = add_manual_fields(template,selections)
+        except ValueError as exc:
+            st.error(str(exc))
+            st.stop()
 if not template.fields:
+    st.info("Для незнакомого бланка укажите поля выше или скачайте исходный Excel без изменений.")
     st.stop()
 st.success(f"Шаблон: {template.variant} · Изменяемых полей: {len(template.fields)}")
 
 # A second request can automatically select the same workbook. Never reuse
 # the first request's values, confirmations or downloaded result.
-prefix = hashlib.sha256(json.dumps([catalog_id, query, entry.id, hashlib.sha256(data).hexdigest() if entry.manifest_size is not None else ""], ensure_ascii=False).encode()).hexdigest()[:20]
+field_map = [(f.key,[(t.sheet,t.address,t.kind) for t in f.targets]) for f in template.fields]
+prefix = hashlib.sha256(json.dumps([catalog_id,query,entry.id,template.id,template.variant,field_map],ensure_ascii=False).encode()).hexdigest()[:20]
 def new_document():
     st.session_state["document_revision"] = st.session_state.get("document_revision",0)+1
     for key in list(st.session_state.keys()):
@@ -745,7 +795,7 @@ for f in template.fields:
         a,b = st.columns([3,1],vertical_alignment="center")
         with a:
             key = f"value_{prefix}_{f.key}"
-            if f.key == "organization" or f.key == "sender" or f.key == "loading_address":
+            if f.key.startswith(("organization", "sender", "loading_address")):
                 value = st.text_area(f.label, key=key, height=85)
             else:
                 value = st.text_input(f.label, key=key)
@@ -767,15 +817,15 @@ st.divider()
 st.subheader("4. Проверка и скачивание")
 errors = validate(template.fields, values, keep)
 st.progress((len(template.fields)-sum(1 for f in template.fields if f.key not in keep and not values.get(f.key, '').strip()))/len(template.fields),
-            text="Заполнение отмеченных полей")
+            text="Заполнение выбранных полей")
 if errors:
     with st.expander(f"Осталось проверить полей — {len(errors)}"):
         for error in errors:
             st.write(error)
 else:
-    st.success("Все отмеченные поля заполнены или подтверждены.")
-st.caption("Неотмеченные ячейки, включая намеренно пустые данные водителя, не изменяются. В пилоте скачивание формирует .xlsx.")
-fingerprint = hashlib.sha256(json.dumps(["0.14", prefix, values, sorted(keep)], ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+    st.success("Все выбранные поля заполнены или подтверждены.")
+st.caption("Ячейки, не включённые в подтверждённый список, не изменяются. Данные водителя оставьте без изменений. В пилоте скачивание формирует .xlsx.")
+fingerprint = hashlib.sha256(json.dumps(["0.16", prefix, values, sorted(keep)], ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 confirmed = st.checkbox("Проверила маршрут, реквизиты, новые значения и исходные поля, оставленные без изменений.",
                         key=f"confirmed_{prefix}_{fingerprint}")
 if st.button("Сформировать ТТН", type="primary", disabled=bool(errors) or not confirmed, width="stretch"):
@@ -792,7 +842,7 @@ if generated and generated[0] == fingerprint and confirmed:
     if generated[2]:
         st.dataframe(generated[2], width="stretch", hide_index=True)
     else:
-        st.caption("Все отмеченные значения были оставлены исходными.")
+        st.caption("Все выбранные значения были оставлены исходными.")
     st.download_button("Скачать ТТН (.xlsx)", generated[1],
                        file_name=f"{'СИМУЛЯЦИЯ_' if is_demo else ''}{Path(template.name).stem}_ТТН.xlsx",
                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

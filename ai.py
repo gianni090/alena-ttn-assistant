@@ -16,6 +16,7 @@ PROVIDERS = {
     "Groq (бесплатный лимит)": ("https://api.groq.com/openai/v1/chat/completions", "openai/gpt-oss-20b"),
 }
 MAX_CHARS = 14000
+FIELD_RULES_RELEASE = '0.16'
 FIELD_RULES = {
     "organization": "Для объединённого поля организацию ТТН и грузоотправителя привязывай к явным реквизитам грузоотправителя. Организация, оформляющая заявку в 1С, не обязательно грузоотправитель; заказчик и получатель — отдельные роли. Нужны наименование, ИНН и адрес, не одно краткое название.",
     "sender": "Реквизиты грузоотправителя: наименование, ИНН, адрес; не заказчик, не получатель, не организация оформления заявки.",
@@ -137,6 +138,10 @@ def _normalized(s: str) -> str:
     return re.sub(r"\s+", " ", s.strip())
 
 
+def _field_role(key: str) -> str:
+    return next((role for role in FIELD_RULES if key == role or key.startswith(role+"_")),key)
+
+
 def parse_response(raw: str, allowed: set[str], sources: dict[str, str]) -> dict[str, dict[str, str]]:
     text = raw.strip()
     if text.startswith("```"):
@@ -164,11 +169,11 @@ def parse_response(raw: str, allowed: set[str], sources: dict[str, str]) -> dict
         # an unrelated fragment is not enough. Do not repair or guess.
         if _normalized(value) not in _normalized(evidence):
             continue
-        if key in ("organization", "sender") and not re.search(r"ИНН\s*[:№]?\s*\d{10}(?:\d{2})?\b", value, re.I):
+        if _field_role(key) in ("organization", "sender") and not re.search(r"ИНН\s*[:№]?\s*\d{10}(?:\d{2})?\b", value, re.I):
             continue
-        if key == "okpo" and not re.fullmatch(r"\d{8}|\d{10}", value.strip()):
+        if _field_role(key) == "okpo" and not re.fullmatch(r"\d{8}|\d{10}", value.strip()):
             continue
-        if key == "manager_phone" and (len(re.sub(r"\D", "", value)) not in (10, 11)
+        if _field_role(key) == "manager_phone" and (len(re.sub(r"\D", "", value)) not in (10, 11)
                                        or re.search(r"телефон\s+водителя", evidence, re.I)):
             continue
         result[key] = {"value": value.strip(), "source": source, "evidence": evidence.strip()}
@@ -223,7 +228,7 @@ def extract(provider: str, api_key: str, fields: dict[str, str],
         "Значение должно быть дословной частью цитаты; не переписывай его и не составляй из нескольких источников. "
         "Соблюдай отдельные правила полей."
     )
-    rules = {key: FIELD_RULES.get(key, "Извлекай только явно относящееся к полю значение.") for key in fields}
+    rules = {key: FIELD_RULES.get(_field_role(key), "Извлекай только явно относящееся к полю значение.") for key in fields}
     body = {
         "model": model,
         "messages": [

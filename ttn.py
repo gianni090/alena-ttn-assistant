@@ -1,4 +1,4 @@
-"""Read existing SP-31 templates and update only confirmed marked fields."""
+"""Read SP-31 templates and update only confirmed fields; colors are optional."""
 from __future__ import annotations
 
 import hashlib
@@ -15,7 +15,7 @@ import xlrd
 from openpyxl import load_workbook
 from openpyxl.cell.cell import MergedCell
 from openpyxl.cell.rich_text import CellRichText, TextBlock
-from openpyxl.utils import get_column_letter
+from openpyxl.utils import get_column_letter, coordinate_to_tuple
 
 
 @dataclass(frozen=True)
@@ -41,14 +41,16 @@ class Template:
     fields: list[Field]
     searchable: str
     warnings: list[str] = field(default_factory=list)
+    detection: str = "marks"
+    layout_recognized: bool = False
 
     @property
     def id(self) -> str:
         return hashlib.sha256(self.data).hexdigest()[:16]
 
 
-# Confirmed marks in the two original variants. Never apply a mapping to
-# an unmarked cell; other marked cells are handled individually.
+# Semantic roles confirmed in the two original variants. Coordinates are used
+# without colors only after matching the SP-31 labels and merged-cell geometry.
 KNOWN = {
     ("стр1", "N6"): ("organization", "Организация"),
     ("стр1", "CS6"): ("okpo", "ОКПО"),
@@ -63,8 +65,9 @@ KNOWN = {
     ("стр1", "BT3"): ("document_number", "Номер ТТН"),
 }
 PHONE_CELLS = {("стр1", "N6"), ("стр1", "O13"), ("стр1", "L15")}
-PHONE = re.compile(r"(?<!\d)(?:\+7|8)[\s(.-]*\d[\d\s().-]{8,22}\d(?!\d)")
+PHONE = re.compile(r"(?<!\d)(?:\+7|8)(?:[ \t().-]*\d){10}(?![ \t().-]*\d)")
 MAX_BYTES = 16 * 1024 * 1024
+FIELD_MAP_RELEASE = '0.16'
 
 
 def _text(value: Any) -> str:
@@ -103,85 +106,217 @@ def _rgb(color: Any) -> tuple | None:
 
 def _variant(name: str) -> str:
     n = name.casefold()
-    if "провоз" in n:
+    provoz = "провоз" in n
+    svs = "свс" in n and "декл" in n
+    if provoz and not svs:
         return "ПРОВОЗ"
-    if "свс" in n and "декл" in n:
+    if svs and not provoz:
         return "декл СВС"
     return "Другой шаблон"
 
 
-def inspect_template(name: str, data: bytes) -> Template:
-    if not data or len(data) > MAX_BYTES:
-        raise ValueError("Файл пуст или больше 16 МБ.")
-    variant = _variant(name)
-    result: dict[str, Field] = {}
-    content: list[str] = []
-    warnings: list[str] = []
+# Static form captions, not the mutable data. All anchors must agree, even
+# if a sheet is renamed or the entire printed form is moved in the workbook.
+FRONT_ANCHORS = {
+    "BS3": "товарно транспортная накладная",
+    "B6": "организация",
+    "CP6": "по окпо",
+    "B15": "грузоот",
+    "B16": "правитель",
+    "B18": "погрузки",
+    "B21": "грузополучатель",
+    "B24": "разгрузки",
+    "B56": "отпуск разрешил",
+    "B60": "сдал",
+    "B62": "приложение",
+}
+BACK_ANCHORS = {"A18": "дополнительные операции", "AG18": "подпись ответственного лица",
+                "A27": "прочие сведения"}
+FRONT_RANGES = {
+    "N6": (1, 6), "CS6": (1, 2), "L15": (1, 6), "K18": (1, 6),
+    "S56": (1, 6), "H60": (1, 6), "CA56": (1, 6),
+    "AJ60": (1, 6), "N62": (1, 6), "BT3": (1, 2), "O13": (1, 6),
+}
+BACK_RANGES = {"AG23": (2, 6)}
+MANUAL_ROLES = {
+    "organization": "Организация", "sender": "Грузоотправитель",
+    "okpo": "ОКПО", "loading_address": "Адрес погрузки",
+    "position": "Должность ответственного лица", "person": "ФИО ответственного лица",
+    "declaration": "Декларация: номер и дата", "document_number": "Номер ТТН",
+    "manager_phone": "Телефон менеджера (заменить только номер)",
+}
 
-    def add(sheet: str, address: str, value: str, yellow: bool, red_phone: bool):
-        key = (sheet.casefold(), address)
-        if yellow and (value.strip() or key in KNOWN):
-            code, label = KNOWN.get(key, (f"cell_{sheet}_{address}", f"Поле {sheet}!{address}"))
-            if code in result and result[code].targets[0].original != value:
-                # A repeated mark whose old value differs may have a separate role.
-                code = f"{code}_{sheet}_{address}"
-                label = f"{label} ({sheet}!{address})"
-            result.setdefault(code, Field(code, label)).targets.append(Target(sheet, address, value))
-        elif not yellow and red_phone and key in PHONE_CELLS:
-            match = PHONE.search(value)
-            if match:
-                code = "manager_phone"
-                result.setdefault(code, Field(code, "Телефон менеджера")).targets.append(
-                    Target(sheet, address, value, "phone"))
-            else:
-                warnings.append(f"Красный телефон в {sheet}!{address} не найден: проверьте реквизиты.")
 
+@dataclass
+class _Grid:
+    name: str
+    values: dict[tuple[int, int], str]
+    merges: dict[tuple[int, int], tuple[int, int]]
+    blocked: set[tuple[int, int]]
+    marked: list[tuple[str, str, bool, bool]]
+
+
+def _address(rc: tuple[int, int]) -> str:
+    r, c = rc
+    return f"{get_column_letter(c)}{r}"
+
+
+def _norm_label(text: str) -> str:
+    return " ".join(re.sub(r"[^а-яa-z0-9]+", " ", text.casefold().replace("ё", "е")).split())
+
+
+def _shift(address: str, offset: tuple[int, int]) -> tuple[int, int]:
+    r, c = coordinate_to_tuple(address)
+    return r + offset[0], c + offset[1]
+
+
+def _grid_data(name: str, data: bytes) -> list[_Grid]:
+    grids = []
     if name.lower().endswith(".xls"):
         book = xlrd.open_workbook(file_contents=data, formatting_info=True)
         for sheet in book.sheets():
+            merges = {(r+1,c+1): (rhi-r,chi-c) for r,rhi,c,chi in sheet.merged_cells}
+            blocked = {(r+1,c+1) for rlo,rhi,clo,chi in sheet.merged_cells
+                       for r in range(rlo,rhi) for c in range(clo,chi) if (r,c)!=(rlo,clo)}
+            values, marked = {}, []
             for r in range(sheet.nrows):
                 for c in range(sheet.ncols):
-                    cell = sheet.cell(r, c)
+                    rc = (r+1,c+1)
+                    if rc in blocked:
+                        continue
+                    cell = sheet.cell(r,c)
+                    value = _text(cell.value)
+                    if value:
+                        values[rc] = value
+                    if cell.ctype == xlrd.XL_CELL_ERROR:
+                        blocked.add(rc)
+                        continue
                     xf = book.xf_list[cell.xf_index]
                     bg = xf.background
-                    value = _text(cell.value)
-                    if cell.ctype not in (xlrd.XL_CELL_EMPTY, xlrd.XL_CELL_BLANK):
-                        content.append(value)
                     yellow = bool(bg.fill_pattern and _yellow(book.colour_map.get(bg.pattern_colour_index)))
                     rich = sheet.rich_text_runlist_map.get((r,c), [])
                     red = _red(book.colour_map.get(book.font_list[xf.font_index].colour_index))
                     red = red or any(_red(book.colour_map.get(book.font_list[fi].colour_index)) for _,fi in rich)
-                    # Merged-region subordinate cells are not separate inputs.
-                    if any(rlo <= r < rhi and clo <= c < chi and (r,c)!=(rlo,clo)
-                           for rlo,rhi,clo,chi in sheet.merged_cells):
-                        continue
                     if yellow or red:
-                        add(sheet.name, f"{get_column_letter(c+1)}{r+1}", value, yellow, red)
+                        marked.append((_address(rc),value,yellow,red))
+            grids.append(_Grid(sheet.name, values, merges, blocked, marked))
     elif name.lower().endswith(".xlsx"):
         book = load_workbook(io.BytesIO(data), rich_text=True)
         for sheet in book.worksheets:
+            # Limit malformed spreadsheet dimensions before iterating.
+            if sheet.max_row * sheet.max_column > 2_000_000:
+                raise ValueError("Слишком большой лист Excel для безопасного анализа ТТН.")
+            merges = {(m.min_row,m.min_col): (m.max_row-m.min_row+1,m.max_col-m.min_col+1)
+                      for m in sheet.merged_cells.ranges}
+            values, blocked, marked = {}, set(), []
             for row in sheet.iter_rows():
                 for cell in row:
-                    if isinstance(cell, MergedCell):
+                    rc = (cell.row,cell.column)
+                    if isinstance(cell, MergedCell) or cell.data_type in ("f","e"):
+                        blocked.add(rc)
                         continue
                     value = _text(cell.value)
                     if value:
-                        content.append(value)
+                        values[rc] = value
                     yellow = cell.fill.patternType == "solid" and _yellow(_rgb(cell.fill.fgColor))
                     red = _red(_rgb(cell.font.color))
-                    if isinstance(cell.value, list):
+                    if isinstance(cell.value, CellRichText):
                         red = red or any(_red(_rgb(getattr(getattr(part,"font",None),"color",None)))
                                          for part in cell.value)
                     if yellow or red:
-                        if cell.data_type == "f":
-                            warnings.append(f"Формула {sheet.title}!{cell.coordinate} выделена цветом, но не изменяется.")
-                            continue
-                        add(sheet.title, cell.coordinate, value, yellow, red)
+                        marked.append((cell.coordinate,value,yellow,red))
+            grids.append(_Grid(sheet.title, values, merges, blocked, marked))
+        book.close()
     else:
         raise ValueError("Поддерживаются только .xls и .xlsx.")
+    return grids
 
-    # For this specific known layout the organization and shipper may be
-    # identical. Group only when the previous values match exactly.
+
+def _layouts(grids: list[_Grid], anchors: dict, ranges: dict):
+    # A match is accepted only if all captions and all target regions match
+    # geometrically. Never infer a field solely by its old value or its color.
+    matches = []
+    first, label = next(iter(anchors.items()))
+    fr, fc = coordinate_to_tuple(first)
+    for grid in grids:
+        for (r,c), value in grid.values.items():
+            if label not in _norm_label(value):
+                continue
+            offset = (r-fr,c-fc)
+            if not all(token in _norm_label(grid.values.get(_shift(addr,offset),""))
+                       for addr, token in anchors.items()):
+                continue
+            if not all(rc not in grid.blocked and grid.merges.get(rc,(0,0))[0] >= h
+                       and grid.merges.get(rc,(0,0))[1] >= w
+                       for addr,(h,w) in ranges.items() for rc in [_shift(addr,offset)]):
+                continue
+            matches.append((grid,offset))
+    return matches
+
+
+def inspect_template(name: str, data: bytes, variant_override: str | None = None) -> Template:
+    if not data or len(data) > MAX_BYTES:
+        raise ValueError("Файл пуст или больше 16 МБ.")
+    if variant_override is not None and variant_override not in ("ПРОВОЗ", "декл СВС"):
+        raise ValueError("Выберите известный вариант ТТН.")
+    variant = variant_override or _variant(name)
+    result: dict[str, Field] = {}
+    warnings: list[str] = []
+    grids = _grid_data(name,data)
+    content = [value for grid in grids for value in grid.values.values()]
+    fronts = _layouts(grids,FRONT_ANCHORS,FRONT_RANGES)
+    backs = _layouts(grids,BACK_ANCHORS,BACK_RANGES)
+    recognized = len(fronts)==1 and len(backs)==1 and fronts[0][0] is not backs[0][0]
+    detection = "marks"
+
+    def add_target(code: str, label: str, target: Target):
+        if code in result and target.kind != "phone" and result[code].targets[0].original != target.original:
+            code = f"{code}_{target.sheet}_{target.address}"
+            label = f"{label} ({target.sheet}!{target.address})"
+        result.setdefault(code, Field(code,label)).targets.append(target)
+
+    def target(layout, addr, kind="value"):
+        grid, offset = layout
+        rc = _shift(addr,offset)
+        return Target(grid.name,_address(rc),grid.values.get(rc,""),kind)
+
+    if recognized and variant in ("ПРОВОЗ", "декл СВС"):
+        detection = "structure"
+        front, back = fronts[0], backs[0]
+        if variant == "ПРОВОЗ":
+            for (sheet, addr),(code,label) in KNOWN.items():
+                if code == "document_number":
+                    continue
+                add_target(code,label,target(front if sheet=="стр1" else back,addr))
+        else:
+            add_target("document_number","Номер ТТН",target(front,"BT3"))
+            phones = [target(front,a,"phone") for a in ("N6","O13","L15")]
+            matches = [list(PHONE.finditer(t.original)) for t in phones]
+            digits = [re.sub(r"\D","",m[0].group())[-10:] for m in matches if len(m)==1]
+            # An uncolored number is not necessarily the manager's number.
+            # Only the confirmed identical number in these three roles is
+            # offered, never other numbers in the workbook.
+            if len(digits)==3 and len(set(digits))==1:
+                for t in phones:
+                    add_target("manager_phone","Телефон менеджера (проверьте принадлежность)",t)
+            else:
+                warnings.append("В трёх проверенных полях нет одного и того же телефона. "
+                                "Телефоны не будут изменены автоматически; при необходимости укажите их вручную.")
+    else:
+        # Keep compatibility with explicitly marked demonstration/legacy files.
+        # No arbitrary coordinate mapping is applied to an uncolored sheet.
+        for grid in grids:
+            for address,value,yellow,red in grid.marked:
+                key = (grid.name.casefold(),address)
+                if yellow and (value.strip() or key in KNOWN):
+                    code,label = KNOWN.get(key,(f"cell_{grid.name}_{address}",f"Поле {grid.name}!{address}"))
+                    add_target(code,label,Target(grid.name,address,value))
+                elif not yellow and red and key in PHONE_CELLS:
+                    if len(list(PHONE.finditer(value))) == 1:
+                        add_target("manager_phone","Телефон менеджера",Target(grid.name,address,value,"phone"))
+                    else:
+                        warnings.append(f"Телефон в {grid.name}!{address} требует проверки.")
+
     if "organization" in result and "sender" in result:
         org, sender = result["organization"], result["sender"]
         if org.targets[0].original == sender.targets[0].original:
@@ -189,11 +324,69 @@ def inspect_template(name: str, data: bytes) -> Template:
             org.targets.extend(sender.targets)
             del result["sender"]
     if not result:
-        warnings.append("Жёлтых полей или подтверждённого красного телефона не найдено.")
+        detection = "manual"
+        warnings.append("Не удалось однозначно определить поля этого бланка по его структуре. "
+                        "Цветовая разметка не требуется: можно вручную указать нужные поля.")
     if variant == "Другой шаблон":
-        warnings.append("Тип шаблона не определён по названию. Убедитесь, что выбран нужный маршрут.")
-    return Template(name, data, variant, list(result.values()),
-                    " ".join(content).casefold(), warnings)
+        warnings.append("Тип шаблона не определён по названию. Укажите вариант, если он известен.")
+    return Template(name,data,variant,list(result.values())," ".join(content).casefold(),
+                    warnings,detection,recognized)
+
+
+def manual_candidates(template: Template) -> list[Target]:
+    """Existing populated cells and empty merged anchors; no formulas or labels."""
+    choices = []
+    labels = set(FRONT_ANCHORS.values()) | set(BACK_ANCHORS.values())
+    labels |= {"водитель","марка автомобиля","государственный номерной знак",
+               "заказчик","плательщик","должность","подпись","расшифровка подписи"}
+    occupied = {(t.sheet,t.address) for f in template.fields for t in f.targets}
+    for grid in _grid_data(template.name,template.data):
+        # Exclude known driver/vehicle regions of recognizable faces even when
+        # a user manually adds extra fields; unknown forms need human review.
+        matches = _layouts([grid],FRONT_ANCHORS,FRONT_RANGES)
+        restricted = set()
+        for _,offset in matches:
+            dr,dc = offset
+            for r,c in set(grid.values)|set(grid.merges):
+                rr,cc=r-dr,c-dc
+                if 7 <= rr <= 11 or rr == 28 or 38 <= rr <= 54 or (60<=rr<=61 and cc>=53):
+                    restricted.add((r,c))
+        for rc in sorted(set(grid.values)|set(grid.merges)):
+            text = grid.values.get(rc,"")
+            address = _address(rc)
+            if rc in grid.blocked or rc in restricted or (grid.name,address) in occupied:
+                continue
+            if not text and rc not in grid.merges:
+                continue
+            if _norm_label(text) in labels or text.strip().startswith("("):
+                continue
+            choices.append(Target(grid.name,address,text))
+            if len(choices)>5000:
+                raise ValueError("Слишком много ячеек для ручной настройки. Выберите один бланк ТТН.")
+    return choices
+
+
+def add_manual_fields(template: Template, selections: list[tuple[str, Target]]) -> Template:
+    """Apply explicitly chosen mapping without overlapping auto or manual targets."""
+    from dataclasses import replace
+    available = {(t.sheet,t.address): t for t in manual_candidates(template)}
+    fields = [Field(f.key,f.label,list(f.targets)) for f in template.fields]
+    used = {(t.sheet,t.address) for f in fields for t in f.targets}
+    grouped: dict[str, Field] = {}
+    for role, picked in selections:
+        loc = (picked.sheet,picked.address)
+        if role not in MANUAL_ROLES or loc not in available or loc in used:
+            raise ValueError("Выберите доступную ячейку один раз.")
+        t = available[loc]
+        if role=="manager_phone":
+            if len(list(PHONE.finditer(t.original)))!=1:
+                raise ValueError(f"{t.sheet}!{t.address}: нужен ровно один существующий телефон.")
+            t=Target(t.sheet,t.address,t.original,"phone")
+        key = f"{role}_manual"
+        grouped.setdefault(role, Field(key,MANUAL_ROLES[role]+" (выбранные ячейки)")).targets.append(t)
+        used.add(loc)
+    fields.extend(grouped.values())
+    return replace(template,fields=fields,detection=template.detection if not selections else "manual")
 
 
 def rank_templates(templates: list[Template], query: str) -> list[tuple[Template, int]]:
@@ -233,16 +426,16 @@ def validate(fields: list[Field], values: dict[str, str], keep: set[str]) -> lis
     for f in fields:
         value = values.get(f.key, "").strip()
         if f.key in keep:
-            if any(not t.original.strip() for t in f.targets):
-                errors.append(f"{f.label}: исходное поле пусто, заполните его.")
+            # Explicitly keeping a blank field is allowed: some forms are printed
+            # before a number or other data arrives. Never invent a value.
             continue
         if not value:
             errors.append(f"{f.label}: введите значение или осознанно подтвердите исходное.")
         elif len(value) > 4000:
             errors.append(f"{f.label}: превышена допустимая длина.")
-        elif f.key == "okpo" and not re.fullmatch(r"\d{8}|\d{10}", value):
+        elif (f.key == "okpo" or f.key.startswith("okpo_")) and not re.fullmatch(r"\d{8}|\d{10}", value):
             errors.append("ОКПО должен содержать 8 или 10 цифр.")
-        elif f.key == "manager_phone" and (len(re.sub(r"\D", "", value)) not in (10, 11)
+        elif (f.key == "manager_phone" or f.key.startswith("manager_phone_")) and (len(re.sub(r"\D", "", value)) not in (10, 11)
                                             or re.search(r"[^\d+() .-]", value)):
             errors.append("Телефон менеджера: проверьте формат российского номера.")
     return errors
@@ -339,8 +532,8 @@ def generate(template: Template, values: dict[str, str], keep: set[str]) -> tupl
             after = value
             if target.kind == "phone":
                 match = PHONE.search(before)
-                if not match:
-                    raise ValueError(f"{target.sheet}!{target.address}: телефон не найден.")
+                if not match or len(list(PHONE.finditer(before))) != 1:
+                    raise ValueError(f"{target.sheet}!{target.address}: телефон отсутствует или неоднозначен.")
                 after = before[:match.start()] + value + before[match.end():]
                 cell.value = _replace_phone_rich(cell.value, match, value)
             else:
