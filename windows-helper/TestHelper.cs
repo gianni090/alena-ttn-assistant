@@ -55,6 +55,45 @@ static class TestHelper {
         Check(dir.Copied==1 && dir.Linked==1,"Relocated directory shortcut");
         Console.WriteLine("PASS: relocated file, standalone link, directory link, original bytes.");
     }
+    static void Unavailable(string temp,string output,string sample) {
+        string links=Path.Combine(temp,"Ярлыки отдела"), current=Path.Combine(temp,"Новый отдел");
+        string old=Path.Combine(temp,"Прежний отдел");
+        Directory.CreateDirectory(links);Directory.CreateDirectory(current);Directory.CreateDirectory(old);
+        string first=Path.Combine(links,"Отгрузка.lnk");
+        string missing=Path.Combine(old,"Рейс.xlsx");
+        File.Copy(sample,missing);
+        Link(first,missing);
+        File.Delete(missing);
+        string second=Path.Combine(old,"Декларация.xlsx");
+        File.Copy(sample,second);
+        Link(Path.Combine(links,"Декларация.lnk"),second);
+        File.Delete(second);
+        File.Copy(sample,Path.Combine(current,"Рейс.xlsx"));
+        File.Copy(sample,Path.Combine(current,"Декларация.xlsx"));
+        File.Copy(sample,Path.Combine(current,"Рейс (2).xlsx"));
+        var recovery=new Recovery();
+        var before=new Builder(links,output,s=>{},()=>false,recovery).Run();
+        Check(before.Copied==0 && before.Errors==2 && before.FirstMissing!=null && before.Missing==2,"Must not guess from neighbouring folders");
+        Check(!before.Summary().Contains(temp) && !before.Summary().Contains("Декларация"),"Private paths in summary");
+        var one=new Builder(first,output,s=>{},()=>false,recovery);
+        try {one.Run();} catch(IOException) {}
+        Check(one.Diagnostics.FirstMissing!=null,"Missing root has no manual recovery");
+        recovery.Folders[old]=current;
+        var after=new Builder(links,output,s=>{},()=>false,recovery).Run();
+        Check(after.Restored==2 && after.Linked==2 && after.Errors==0,"One confirmed parent remap should recover two files");
+        File.Delete(Path.Combine(current,"Рейс.xlsx"));
+        var partial=new Builder(links,output,s=>{},()=>false,recovery).Run();
+        Check(partial.Linked==1 && partial.Errors==1,"Must not accept a similar name");
+        File.WriteAllBytes(missing,new byte[]{1,2,3});
+        var returned=new Builder(first,output,s=>{},()=>false,recovery).Run();
+        Check(returned.Restored==0 && File.ReadAllBytes(Path.Combine(returned.Folder,"Отгрузка.xlsx")).Length==3,"Available original must win");
+        string bad=Path.Combine(temp,"Неверная ссылка.lnk");
+        Portable(bad,@"%USERPROFILE%\Missing\A.xlsx",@".\Новый отдел\Декларация.xlsx",false);
+        Check(SavedPath.Local(bad,@"C:\Missing\A.xlsx")==null,"Wrong name accepted");
+        File.WriteAllBytes(bad,new byte[]{1,2});
+        Check(SavedPath.Local(bad,missing)==null,"Truncated link accepted");
+        Console.WriteLine("PASS: missing sources, standalone diagnostics, approved same-directory mapping, lookalikes rejected, originals preferred, private summary.");
+    }
     [STAThread] public static void Main() {
         string basePath=Path.Combine(Path.GetTempPath(),"TTN-test-"+Guid.NewGuid().ToString("N").Substring(0,8));
         string input=Path.Combine(basePath,"Общие ТТН"), originals=Path.Combine(basePath,"Оригиналы");
@@ -144,10 +183,11 @@ static class TestHelper {
             }
             Console.WriteLine("PASS: laptop folder, 25 of 25 real XLSX copies identical, one dead link reported.");
             Relocated(basePath,output,sample);
+            Unavailable(basePath,output,sample);
             using(var form=new MainWindow()) {
                 form.Show();
                 System.Windows.Forms.Application.DoEvents();
-                Check(form.AllowDrop && form.Text.Contains("1.1"),"Window or drag/drop initialization failed");
+                Check(form.AllowDrop && form.Text.Contains("1.2"),"Window or drag/drop initialization failed");
                 var flags=BindingFlags.Instance | BindingFlags.NonPublic;
                 var box=(System.Windows.Forms.TextBox)typeof(MainWindow).GetField("path",flags).GetValue(form);
                 var button=(System.Windows.Forms.Button)typeof(MainWindow).GetField("build",flags).GetValue(form);
