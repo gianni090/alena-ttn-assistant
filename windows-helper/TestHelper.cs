@@ -52,6 +52,81 @@ static class TestHelper {
             bool stopped=false;
             try { new Builder(input,output,s=>{},()=>true).Run(); } catch(OperationCanceledException) { stopped=true; }
             Check(stopped,"Cancellation failed");
+            // The desktop shortcut itself is the input, outside the folder.
+            string desktopTarget=Path.Combine(basePath,"Сетевой раздел");
+            Directory.CreateDirectory(desktopTarget);
+            File.Copy(ext,Path.Combine(desktopTarget,"ПРОВОЗ.xls"));
+            string desktop=Path.Combine(basePath,"Общие ТТН - ярлык.lnk");
+            Link(desktop,desktopTarget);
+            var direct=new Builder("\""+desktop+"\"",output,s=>{},()=>false).Run();
+            Check(direct.Copied==1 && direct.Linked==1 && direct.Links==1,"Desktop folder shortcut as input");
+            Check(File.Exists(Path.Combine(direct.Folder,"ПРОВОЗ.xls")),"Desktop shortcut content");
+            Console.WriteLine("PASS: desktop shortcut directly as root.");
+            string single=Path.Combine(basePath,"Единственная ТТН.lnk");
+            Link(single,ext);
+            var viaFile=new Builder(single,output,s=>{},()=>false).Run();
+            Check(viaFile.Copied==1 && viaFile.Linked==1 && viaFile.Links==1,"Direct XLS shortcut");
+            Check(File.Exists(Path.Combine(viaFile.Folder,"Единственная ТТН.xls")),"Direct shortcut alias");
+            Console.WriteLine("PASS: single workbook shortcut directly as root.");
+            var singleBook=new Builder(ext,output,s=>{},()=>false).Run();
+            Check(singleBook.Copied==1 && singleBook.Links==0,"Direct workbook failed");
+            bool missingRejected=false;
+            try { new Builder(Path.Combine(input,"Нет файла.lnk"),output,s=>{},()=>false).Run(); }
+            catch(IOException) { missingRejected=true; }
+            Check(missingRejected,"Broken root link was accepted");
+            string txt=Path.Combine(basePath,"Неподдерживаемый.txt");
+            File.WriteAllText(txt,"only data");
+            string unsupported=Path.Combine(basePath,"Другой ярлык.lnk");
+            Link(unsupported,txt);
+            bool unsupportedRejected=false;
+            try { new Builder(unsupported,output,s=>{},()=>false).Run(); }
+            catch(IOException) { unsupportedRejected=true; }
+            Check(unsupportedRejected,"Non-workbook root was accepted");
+            LocalCheck.Run(Path.GetFullPath(@"demo_forms\provoz.xlsx"),basePath);
+            Console.WriteLine("PASS: offline self-test with real XLSX, unsupported and missing targets.");
+            // Simulate a laptop folder of shortcuts to actual workbooks plus a stale shortcut.
+            string laptop=Path.Combine(basePath,"ТТН на ноутбуке");
+            Directory.CreateDirectory(laptop);
+            string laptopBooks=Path.Combine(basePath,"Книги на ноутбуке");
+            Directory.CreateDirectory(laptopBooks);
+            string sample=Path.GetFullPath(@"demo_forms\provoz.xlsx");
+            for(int i=1;i<=25;i++) {
+                string original=Path.Combine(laptopBooks,"Книга "+i+".xlsx");
+                File.Copy(sample,original);
+                Link(Path.Combine(laptop,"РКХП "+i+".xlsx - Ярлык.lnk"),original);
+            }
+            Link(Path.Combine(laptop,"Из мессенджера.lnk"),missing);
+            var batch=new Builder(laptop,output,s=>{},()=>false).Run();
+            Check(batch.Links==26 && batch.Copied==25 && batch.Linked==25 && batch.Errors==1,"Unexpected laptop folder counts");
+            Check(File.ReadAllText(batch.Report).Contains("Из мессенджера.lnk"),"Missing target not reported");
+            for(int i=1;i<=25;i++) {
+                Check(Convert.ToBase64String(File.ReadAllBytes(Path.Combine(batch.Folder,"РКХП "+i+".xlsx")))==Convert.ToBase64String(File.ReadAllBytes(sample)),"Content changed in laptop batch");
+            }
+            Console.WriteLine("PASS: laptop folder, 25 of 25 real XLSX copies identical, one dead link reported.");
+            using(var form=new MainWindow()) {
+                form.Show();
+                System.Windows.Forms.Application.DoEvents();
+                Check(form.AllowDrop && form.Text.Contains("1.1"),"Window or drag/drop initialization failed");
+                var flags=BindingFlags.Instance | BindingFlags.NonPublic;
+                var box=(System.Windows.Forms.TextBox)typeof(MainWindow).GetField("path",flags).GetValue(form);
+                var button=(System.Windows.Forms.Button)typeof(MainWindow).GetField("build",flags).GetValue(form);
+                var copy=(System.Windows.Forms.Button)typeof(MainWindow).GetField("copy",flags).GetValue(form);
+                var fileData=new System.Windows.Forms.DataObject(System.Windows.Forms.DataFormats.FileDrop,new string[]{desktop});
+                var args=new System.Windows.Forms.DragEventArgs(fileData,0,0,0,System.Windows.Forms.DragDropEffects.Copy,System.Windows.Forms.DragDropEffects.Copy);
+                typeof(System.Windows.Forms.Control).GetMethod("OnDragDrop",flags).Invoke(form,new object[]{args});
+                Check(box.Text==desktop && button.Visible && button.Enabled,"Desktop drag event failed");
+                button.PerformClick();
+                var until=DateTime.UtcNow.AddSeconds(12);
+                while(!button.Enabled && DateTime.UtcNow<until) {
+                    System.Windows.Forms.Application.DoEvents();
+                    System.Threading.Thread.Sleep(25);
+                }
+                Check(copy.Enabled && copy.Visible,"Window could not finish preparation");
+                var result=(Result)typeof(MainWindow).GetField("result",flags).GetValue(form);
+                Check(result.Linked==1 && result.Copied==1 && File.Exists(Path.Combine(result.Folder,"ПРОВОЗ.xls")),"UI result failed");
+                Console.WriteLine("PASS: Windows Forms launch, drag input, background preparation, copy ready.");
+                form.Close();
+            }
             Console.WriteLine("PASS: real Windows shortcuts, directory links, cyclic links, broken links, duplicate names, originals, cancellation.");
         } finally { Directory.Delete(basePath,true); }
     }

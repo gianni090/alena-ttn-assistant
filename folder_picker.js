@@ -15,9 +15,10 @@ export default function render({parentElement, data, setTriggerValue}) {
   input.onchange = () => {
     if (!input.files.length) return;
     const files = new Map(), list = [], seen = new Set();
-    let skipped = 0;
+    let skipped = 0, links = 0;
     for (const file of input.files) {
       const path = file.webkitRelativePath;
+      if (/\.lnk$/i.test(path)) { links++; continue; }
       if (!/\.xlsx?$/i.test(path) || path.split("/").some(part=>part.startsWith("~$") || part.startsWith(".") || part==="__MACOSX")) continue;
       if (file.size < 1 || file.size > limit || path.length > 1024 || /[\x00-\x1F]/.test(path)) { skipped++; continue; }
       if (seen.has(path.toLowerCase())) {
@@ -29,6 +30,10 @@ export default function render({parentElement, data, setTriggerValue}) {
       list.push({path, size:file.size});
     }
     input.value="";
+    if (!list.length && links) {
+      report("В папке только ярлыки или нет доступных Excel. Ярлыков: "+links+". Откройте блок «Помощник Windows» ниже. Если вы уже выбрали каталог, он остался прежним.");
+      return;
+    }
     if (!list.length || list.length>25000 || new Blob([JSON.stringify(list)]).size>limit-100) {
       report(!list.length ? "Не нашлось доступных XLS или XLSX до 16 МБ. Проверьте папку." : "Каталог превышает 25 000 файлов или 16 МБ описаний. Выберите подраздел.");
       return;
@@ -36,7 +41,7 @@ export default function render({parentElement, data, setTriggerValue}) {
     const generation = crypto.randomUUID();
     state.files=files; state.generation=generation; state.request=null;
     report("Составляю список файлов…");
-    setTriggerValue("event", {kind:"folder",generation,files:list,skipped});
+    setTriggerValue("event", {kind:"folder",generation,files:list,skipped,links});
   };
   if (state.generation && state.generation===data.generation) {
     button.textContent="Сменить или обновить папку";

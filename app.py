@@ -1,9 +1,6 @@
 from __future__ import annotations
 
 import hashlib
-import base64
-import io
-from zipfile import ZipFile, ZIP_DEFLATED
 import json
 import os
 from pathlib import Path
@@ -31,6 +28,10 @@ try:
     refreshed_catalog = ensure_catalog_current()
     from catalog import collect, from_zip, from_manifest, verify_manifest_upload, search, content_text, auto_choice, route_query, Hit, SearchIndex, interpret, is_simulated_workbook
     from demo_catalog import demo_workbook
+    import folder_picker
+    if getattr(folder_picker, "PICKER_RELEASE", None) != "0.16.2":
+        importlib.invalidate_caches()
+        importlib.reload(folder_picker)
     from folder_picker import select_folder, open_book, clear_folder
     from preview import render_preview, MAX_PAGES
 except ImportError:
@@ -94,7 +95,7 @@ access_id = access_version(access_password)
 if st.session_state.get("access_verified") != access_id:
     with st.container(border=True, key="login_card"):
         st.title("Рабочий помощник Алёны")
-        st.caption("Вход в рабочее пространство подготовки ТТН · каталог 0.16.1")
+        st.caption("Вход в рабочее пространство подготовки ТТН · каталог 0.16.2")
         with st.form("login", clear_on_submit=True, border=False):
             entered = st.text_input("Пароль доступа", type="password")
             submit = st.form_submit_button("Войти", type="primary", width="stretch")
@@ -109,7 +110,7 @@ if st.session_state.get("access_verified") != access_id:
 
 with st.sidebar:
     st.markdown("## ТТН-помощник")
-    st.caption("Рабочий каталог Алёны · 0.16.1")
+    st.caption("Рабочий каталог Алёны · 0.16.2")
     st.divider()
     with st.expander("Настройки ИИ"):
         provider = st.selectbox("Режим", ["Без ИИ"] + list(PROVIDERS))
@@ -308,22 +309,19 @@ with st.container(border=True, key="catalog_source_panel"):
             st.write("Выберите «Общие ТТН» целиком. Вложенные папки попадут в поиск автоматически.")
             st.caption("Браузер передаст сайту названия, относительные пути и размеры файлов. Содержимое одного Excel передаётся только по кнопке «Открыть бланк». Оригинал остаётся в папке.")
         entries = select_folder()
-        with st.expander("В папке есть ярлыки? Помощник Windows"):
-            st.write("Если в общей папке есть ярлыки Excel или папок (.lnk), сначала подготовьте настоящие файлы на рабочем компьютере. Помощник автоматически найдёт оригиналы и создаст локальные копии с сохранением структуры. Исходники не изменяются.")
-            helper_dir = Path(__file__).resolve().parent / "windows-helper"
+        with st.expander("Помощник Windows 1.1 для ярлыков (.lnk)", expanded=bool(st.session_state.get("folder_links"))):
+            st.write("Если в Проводнике указан тип «Ярлык», проверьте, открывается ли через него таблица на этом компьютере. Если Windows не находит исходник, попросите прислать сам Excel или подключите рабочую папку.")
             try:
-                executable = base64.b64decode((helper_dir / "TTNHelper.exe.b64").read_text(encoding="ascii").strip(), validate=True)
-                if hashlib.sha256(executable).hexdigest() != "ac899f972a3b720f9aec0a907735bf00d798cc7414eb34da3dca9ed966334db0":
+                package = Path(__file__).resolve().parent / "windows-helper" / "TTN_Windows_Helper_1.1.zip"
+                helper_zip = package.read_bytes()
+                if hashlib.sha256(helper_zip).hexdigest() != "39fa1407ce8bb558143c2470b500244a1564122db26b8010e9d220e7ba679174":
                     raise ValueError("Invalid helper build")
-                helper_zip = io.BytesIO()
-                with ZipFile(helper_zip, "w", ZIP_DEFLATED) as z:
-                    z.writestr("TTNHelper.exe", executable)
-                    z.write(helper_dir / "ИНСТРУКЦИЯ.txt", "ИНСТРУКЦИЯ.txt")
-                st.download_button("Скачать помощник Windows", helper_zip.getvalue(), file_name="TTN_Windows_Helper.zip", mime="application/zip", on_click="ignore")
-                st.markdown("1. Распакуйте ZIP и запустите TTNHelper.exe.\n2. Выберите исходную папку, нажмите «Подготовить папку».\n3. Скопируйте путь из помощника и вставьте его в адресную строку окна «Выбрать папку с ТТН» на сайте.")
-                st.caption("Если недоступные ярлыки остались, помощник покажет их в отчёте. Обновляйте локальную копию после изменения исходной папки. Нужен Windows и доступ к оригиналам. EXE без цифровой подписи; если запуск блокируется политикой компании, обратитесь к администратору.")
+                st.download_button("Скачать помощник Windows 1.1", helper_zip, file_name=package.name, mime="application/zip", on_click="ignore")
+                st.markdown("1. Распакуйте весь ZIP в отдельную папку. Запустите TTNHelper.exe и нажмите «Самопроверка».\n2. Перетащите в окно папку с ярлыками или один ярлык. Нажмите «Подготовить папку» и проверьте число готовых Excel.\n3. Нажмите «Скопировать путь». На сайте нажмите кнопку выбора папки выше, вставьте путь в адресную строку окна и подтвердите выбор.")
+                st.caption("Помощник создаёт локальные копии и не меняет оригиналы. Если есть пропуски, откройте «Отчёт». EXE без цифровой подписи. Если запуск заблокирован, обратитесь к администратору.")
             except (OSError, ValueError):
-                st.caption("Помощник ещё обновляется. Повторите после завершения развёртывания.")
+                st.warning("Архив помощника недоступен. Попробуйте обновить страницу.")
+            st.caption("Для одной открывающейся таблицы можно в Excel выбрать «Файл → Сохранить как» и загрузить копию через «Дополнительные настройки → Способ загрузки → Отдельные Excel».")
         if not entries:
             with st.expander("Как выбрать сетевую папку"):
                 st.write("Откройте «Общие ТТН» через привычный ярлык в Проводнике. Нажмите Ctrl + L и Ctrl + C. В окне выбора папки вставьте путь в адресную строку, нажмите Enter и подтвердите выбор. Браузер может запросить разрешение на чтение файлов.")

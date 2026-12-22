@@ -59,13 +59,30 @@ namespace AlenaTTN {
                 var persist=(System.Runtime.InteropServices.ComTypes.IPersistFile)obj;
                 persist.Load(path,0);
                 var link=(IShellLinkW)obj;
-                var buffer=new StringBuilder(32768);
-                link.GetPath(buffer,buffer.Capacity,IntPtr.Zero,4); // SLGP_RAWPATH
-                if(buffer.Length==0) link.GetPath(buffer,buffer.Capacity,IntPtr.Zero,0);
-                string target=Environment.ExpandEnvironmentVariables(buffer.ToString());
-                if (String.IsNullOrWhiteSpace(target)) throw new IOException("Цель ярлыка не определена.");
-                if (!Path.IsPathRooted(target)) target = Path.Combine(Path.GetDirectoryName(path), target);
-                return Path.GetFullPath(target);
+                var seen=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                Exception issue=null;
+                string location="";
+                // Ask the Shell for its current file-system path first. A stored
+                // raw path can refer to a drive which no longer exists.
+                foreach(uint flags in new uint[]{0,4}) {
+                    try {
+                        var buffer=new StringBuilder(32768);
+                        link.GetPath(buffer,buffer.Capacity,IntPtr.Zero,flags);
+                        string target=Environment.ExpandEnvironmentVariables(buffer.ToString());
+                        if (String.IsNullOrWhiteSpace(target)) continue;
+                        if (!Path.IsPathRooted(target)) target=Path.Combine(Path.GetDirectoryName(path),target);
+                        target=Path.GetFullPath(target);
+                        if (!seen.Add(target)) continue;
+                        location=target.StartsWith(@"\\") ?
+                            "Сетевой путь. Проверьте подключение к сети компании и доступ к папке." :
+                            "Путь через диск "+Path.GetPathRoot(target)+". Если ярлык перенесён с другого ПК, попросите прислать сам Excel.";
+                        File.GetAttributes(target);
+                        return target;
+                    } catch(UnauthorizedAccessException) { throw; }
+                      catch(Exception ex) { issue=ex; }
+                }
+                throw new IOException("Цель ярлыка недоступна. "+location+" "+
+                    (issue==null ? "Windows не вернула путь к файлу или папке." : issue.Message));
             } finally { Marshal.FinalReleaseComObject(obj); }
         }
     }
@@ -102,9 +119,10 @@ namespace AlenaTTN {
         static bool IsLink(string path) { return String.Equals(Path.GetExtension(path), ".lnk", StringComparison.OrdinalIgnoreCase); }
         static bool Ignore(string name) { return name.StartsWith("~$") || name.StartsWith(".") || name.Equals("__MACOSX", StringComparison.OrdinalIgnoreCase); }
         static string Alias(string path) {
-            string n = Path.GetFileNameWithoutExtension(path);
+            string n = Path.GetFileNameWithoutExtension(path).TrimEnd(' ','.');
             foreach (string suffix in new[]{" - ярлык", " - shortcut"})
                 if (n.EndsWith(suffix, StringComparison.OrdinalIgnoreCase)) n = n.Substring(0, n.Length - suffix.Length);
+            n=n.TrimEnd(' ','.');
             return String.IsNullOrWhiteSpace(n) || Ignore(n) ? "ТТН" : n;
         }
         void Check() {
@@ -129,14 +147,37 @@ namespace AlenaTTN {
                 }
             } catch (Exception ex) { result.Warn(path, ex.Message); return; }
             relative = Unique(relative, true);
-            // Old Windows/Office installations can reject very long paths.
-            if (Path.Combine(folder, relative).Length >= 248) { result.Warn(path,"Слишком длинный путь копии"); return; }
+            // Keep the workbook name and as much of the route as fits.
+            if (folder.Length+1+relative.Length>=248) {
+                string name=Path.GetFileName(relative);
+                string shortened=Unique(Path.Combine("Длинные пути",name),true);
+                if (folder.Length+1+shortened.Length>=248) { result.Warn(path,"Слишком длинный путь. Выберите более узкую папку."); return; }
+                result.Notes.Add("Путь копии сокращён: "+relative+" → "+shortened);
+                relative=shortened;
+            }
             if (items.Count >= MaxFiles) throw new InvalidOperationException("Больше 25 000 Excel. Выберите более узкую папку.");
             long nextBudget = manifestBudget + Encoding.UTF8.GetByteCount(relative) + 100;
             if (nextBudget > 15L*1024*1024) throw new InvalidOperationException("Список файлов слишком большой. Выберите раздел папки.");
             manifestBudget = nextBudget;
             items.Add(new CopyItem { Source=path, Relative=relative, Size=fi.Length, Modified=fi.LastWriteTimeUtc, ViaLink=linked });
             total += fi.Length;
+        }
+        string Follow(string path) {
+            var chain=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            while (IsLink(path)) {
+                Check();
+                if (chain.Count>=16 || !chain.Add(path)) throw new IOException("Цикл или слишком длинная цепочка ярлыков.");
+                if ((File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0) throw new IOException("Системная ссылка не поддерживается.");
+                path=Canonical(Shortcuts.Target(path));
+                if (Within(path,outputBase)) throw new IOException("Ярлык ведёт в папку копий.");
+            }
+            if ((File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0) throw new IOException("Цель — системная ссылка.");
+            return path;
+        }
+        static string ViaName(string link,string target) {
+            string alias=Alias(link);
+            if (Excel(alias)) alias=Path.GetFileNameWithoutExtension(alias);
+            return alias+Path.GetExtension(target);
         }
         void Walk(string directory, string relative, bool linked, HashSet<string> ancestors, int depth) {
             Check();
@@ -170,23 +211,14 @@ namespace AlenaTTN {
                         string target;
                         FileAttributes targetAttrs;
                         try {
-                            target = entry;
-                            var chain=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                            while (IsLink(target)) {
-                                if (chain.Count>=16 || !chain.Add(target)) throw new IOException("Цикл или слишком длинная цепочка ярлыков.");
-                                target=Shortcuts.Target(target);
-                            }
-                            target=Canonical(target);
-                            if (Within(target,outputBase)) throw new IOException("Ярлык ведёт в папку копий.");
+                            target=Follow(entry);
                             targetAttrs=File.GetAttributes(target);
-                            if ((targetAttrs&FileAttributes.ReparsePoint)!=0) throw new IOException("Цель — системная ссылка.");
                         } catch(Exception ex) { result.Warn(entry,"Не удалось прочитать ярлык: "+ex.Message); continue; }
                         string alias=Alias(entry);
                         if ((targetAttrs&FileAttributes.Directory)!=0) {
                             Walk(target,Unique(Path.Combine(relative,alias),false),true,ancestors,depth+1);
                         } else if (Excel(target)) {
-                            if (Excel(alias)) alias=Path.GetFileNameWithoutExtension(alias);
-                            Add(target,Path.Combine(relative,alias+Path.GetExtension(target)),true);
+                            Add(target,Path.Combine(relative,ViaName(entry,target)),true);
                         } else {
                             result.Warn(entry,"Ярлык не ведёт к XLS, XLSX или папке");
                         }
@@ -199,13 +231,22 @@ namespace AlenaTTN {
             } finally { ancestors.Remove(directory); }
         }
         public Result Run() {
-            if (!Directory.Exists(source)) throw new DirectoryNotFoundException("Папка недоступна. Проверьте путь и подключение к сети.");
-            if (Within(outputBase,source) || Within(source,outputBase)) throw new IOException("Выберите именно папку с ТТН, а не диск, профиль Windows или старую папку копий.");
+            Check();
+            bool linked=IsLink(source) && !Directory.Exists(source);
+            if (linked) result.Links++;
+            string root=linked ? Follow(source) : source;
+            if (Within(outputBase,root) || Within(root,outputBase)) throw new IOException("Выберите именно папку с ТТН, а не диск, профиль Windows или старую папку копий.");
+            if (!Directory.Exists(root) && !File.Exists(root)) throw new DirectoryNotFoundException("Путь недоступен. Проверьте сеть и права. Откройте папку в Проводнике и скопируйте адрес через Ctrl+L, Ctrl+C.");
+            var attr=File.GetAttributes(root);
+            if ((attr&FileAttributes.ReparsePoint)!=0) throw new IOException("Системная ссылка не поддерживается. Укажите обычную папку.");
+            bool isFolder=(attr&FileAttributes.Directory)!=0;
+            if (!isFolder && !Excel(root)) throw new IOException("Поддерживаются только папки, XLS, XLSX и ярлыки Windows к ним.");
             string run=Path.Combine(outputBase,DateTime.Now.ToString("yyyyMMdd-HHmmss")+"-"+Guid.NewGuid().ToString("N").Substring(0,6));
-            string rootName=Path.GetFileName(source);
-            if (String.IsNullOrWhiteSpace(rootName) || Ignore(rootName)) rootName="Общие ТТН";
+            string rootName=isFolder ? (linked ? Alias(source) : Path.GetFileName(root)) : "ТТН";
+            if (String.IsNullOrWhiteSpace(rootName) || Ignore(rootName) || rootName.EndsWith(".") || rootName.EndsWith(" ")) rootName="Общие ТТН";
             folder=Path.Combine(run,rootName);
-            Walk(source,"",false,new HashSet<string>(StringComparer.OrdinalIgnoreCase),0);
+            if (isFolder) Walk(root,"",linked,new HashSet<string>(StringComparer.OrdinalIgnoreCase),0);
+            else Add(root,linked ? ViaName(source,root) : Path.GetFileName(root),linked);
             Check();
             Directory.CreateDirectory(run);
             result.Report=Path.Combine(run,"Отчёт.txt");
@@ -253,7 +294,7 @@ namespace AlenaTTN {
                 throw;
             } finally {
                 var lines=new List<string> {
-                    "ТТН-помощник Windows 1.0", "Источник: "+source,
+                    "ТТН-помощник Windows 1.1", "Источник: "+source,
                     "Готовых Excel: "+result.Copied, "Из ярлыков и папок-ярлыков: "+result.Linked,
                     "Встречено ярлыков: "+result.Links, "Проблемы: "+result.Errors, "Другие файлы пропущены: "+result.Skipped,
                     "Папка копий: "+(result.Folder ?? "не готова"), "", "Детали:"
@@ -265,35 +306,87 @@ namespace AlenaTTN {
         }
     }
 
+    internal static class LocalCheck {
+        // Test a real Shell shortcut on this PC without needing the company share.
+        public static void Run(string sample, string temp) {
+            if (!File.Exists(sample)) throw new IOException("Распакуйте ZIP полностью. Нужен файл Проверка.dat рядом с программой.");
+            string work=Path.Combine(temp,"TTN-check-"+Guid.NewGuid().ToString("N").Substring(0,10));
+            string input=Path.Combine(work,"РКХП");
+            string shortcut=Path.Combine(work,"Общие ТТН.lnk");
+            Directory.CreateDirectory(input);
+            try {
+                string book=Path.Combine(input,"ПРОВОЗ.xlsx");
+                File.Copy(sample,book);
+                var obj=new ShellLink();
+                try {
+                    ((IShellLinkW)obj).SetPath(input);
+                    ((System.Runtime.InteropServices.ComTypes.IPersistFile)obj).Save(shortcut,true);
+                } finally { Marshal.FinalReleaseComObject(obj); }
+                var result=new Builder(shortcut,Path.Combine(work,"copies"),s=>{},()=>false).Run();
+                if (result.Errors!=0 || result.Linked!=1 || result.Copied!=1 ||
+                    !File.ReadAllBytes(book).SequenceEqual(File.ReadAllBytes(Path.Combine(result.Folder,"ПРОВОЗ.xlsx"))))
+                    throw new IOException("Не удалось проверить копию Excel через ярлык. "+String.Join(" ",result.Notes.ToArray()));
+            } finally { Directory.Delete(work,true); }
+        }
+    }
+
     internal sealed class MainWindow : Form {
         readonly TextBox path = new TextBox(), resultBox = new TextBox();
         readonly Label status=new Label();
-        readonly Button choose=new Button(), build=new Button(), cancel=new Button(), open=new Button(), copy=new Button(), site=new Button(), log=new Button();
+        readonly Button choose=new Button(), shortcut=new Button(), check=new Button(), build=new Button(), cancel=new Button(), open=new Button(), copy=new Button(), site=new Button(), log=new Button();
         volatile bool stop;
         Result result;
         bool busy;
         static readonly string Output=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"TTN-Helper");
         public MainWindow() {
-            Text="ТТН — помощник Windows";
+            Text="ТТН — помощник Windows 1.1";
             StartPosition=FormStartPosition.CenterScreen;
-            ClientSize=new Size(780,435); MinimumSize=new Size(796,474);
+            ClientSize=new Size(790,500); MinimumSize=new Size(650,430); AutoScroll=true;
             Font=new Font("Segoe UI",10F); BackColor=Color.FromArgb(239,244,240);
-            var layout=new TableLayoutPanel { Dock=DockStyle.Fill, Padding=new Padding(24), ColumnCount=1, RowCount=9 };
+            var layout=new TableLayoutPanel { Dock=DockStyle.Top, AutoSize=true, Padding=new Padding(20), ColumnCount=1, RowCount=9 };
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
             Controls.Add(layout);
-            var heading=new Label { Text="Подготовка папки ТТН",Font=new Font("Segoe UI",21F,FontStyle.Bold),ForeColor=Color.FromArgb(34,71,53),AutoSize=true };
+            var heading=new Label { Text="Подготовка папки ТТН  ·  1.1",Font=new Font("Segoe UI",21F,FontStyle.Bold),ForeColor=Color.FromArgb(34,71,53),AutoSize=true };
             layout.Controls.Add(heading);
-            layout.Controls.Add(new Label { Text="Находит настоящие Excel, в том числе через ярлыки. Создаёт отдельные копии на этом компьютере; оригиналы не изменяет.", AutoSize=true, MaximumSize=new Size(715,0),Margin=new Padding(3,8,3,14) });
-            layout.Controls.Add(new Label { Text="1. Исходная папка «Общие ТТН» (локальная или сетевая)",AutoSize=true });
-            var row=new TableLayoutPanel { Dock=DockStyle.Fill,ColumnCount=2,AutoSize=true };
-            row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100)); row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,138));
+            layout.Controls.Add(new Label { Text="Перетащите сюда ярлык «Общие ТТН» с рабочего стола или выберите его кнопкой. Будут созданы локальные копии Excel. Оригиналы останутся без изменений.", AutoSize=true, MaximumSize=new Size(715,0),Margin=new Padding(3,8,3,14) });
+            layout.Controls.Add(new Label { Text="1. Папка, Excel или ярлык Windows (.lnk)",AutoSize=true });
+            var row=new TableLayoutPanel { Dock=DockStyle.Fill,ColumnCount=3,AutoSize=true };
+            row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100)); row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,104)); row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,156));
             path.Dock=DockStyle.Fill; path.Margin=new Padding(0,5,8,5); row.Controls.Add(path);
-            choose.Text="Выбрать…"; choose.Dock=DockStyle.Fill; choose.Click+=(s,e)=>Choose(); row.Controls.Add(choose); layout.Controls.Add(row);
+            choose.Text="Папка…"; choose.AutoSize=true; choose.Dock=DockStyle.Fill; choose.Click+=(s,e)=>Choose(); row.Controls.Add(choose);
+            shortcut.Text="Выбрать ярлык…"; shortcut.AutoSize=true; shortcut.Dock=DockStyle.Fill;
+            shortcut.Click+=(s,e)=>{
+                using(var dialog=new OpenFileDialog { Title="Выберите ярлык или Excel", Filter="Ярлыки и Excel|*.lnk;*.xls;*.xlsx|Все файлы|*.*", DereferenceLinks=false, Multiselect=false, RestoreDirectory=true }) {
+                    if (dialog.ShowDialog(this)==DialogResult.OK) path.Text=dialog.FileName;
+                }
+            };
+            row.Controls.Add(shortcut); layout.Controls.Add(row);
+            AllowDrop=true;
+            DragEnter+=(s,e)=>{e.Effect=!busy && e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None;};
+            DragDrop+=(s,e)=>{
+                if (busy) return;
+                var files=e.Data.GetData(DataFormats.FileDrop) as string[];
+                if (files!=null && files.Length==1) path.Text=files[0];
+                else status.Text="Перетащите одну папку, один ярлык или один Excel.";
+            };
+            path.TextChanged+=(s,e)=>{
+                if (busy) return;
+                result=null; open.Enabled=copy.Enabled=site.Enabled=log.Enabled=false;
+                resultBox.Clear(); status.Text="Нажмите «Подготовить папку».";
+            };
             var action=new FlowLayoutPanel { AutoSize=true,Dock=DockStyle.Fill,WrapContents=false,Margin=new Padding(0,8,0,6) };
             build.Text="2. Подготовить папку"; build.AutoSize=true; build.BackColor=Color.FromArgb(44,110,80); build.ForeColor=Color.White; build.FlatStyle=FlatStyle.Flat; build.Padding=new Padding(8,3,8,3); build.Click+=(s,e)=>Start(); action.Controls.Add(build);
             cancel.Text="Остановить";cancel.AutoSize=true;cancel.Enabled=false;cancel.Click+=(s,e)=>{stop=true;status.Text="Останавливаем после текущей операции…";};action.Controls.Add(cancel);
+            check.Text="Самопроверка";check.AutoSize=true;check.Click+=(s,e)=>{
+                if(busy) return;
+                try {
+                    LocalCheck.Run(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"Проверка.dat"),Output);
+                    status.Text="Самопроверка пройдена. Локальный ярлык и копия Excel работают. Теперь выберите рабочую папку или ярлык.";
+                } catch(Exception ex) { status.Text="Самопроверка не прошла. "+ex.Message; }
+            };
+            action.Controls.Add(check);
             layout.Controls.Add(action);
-            status.Text="Выберите папку или вставьте её путь из Проводника.";status.AutoSize=true;status.MaximumSize=new Size(715,0);status.Margin=new Padding(3,5,3,7);layout.Controls.Add(status);
+            status.Text="Если возникнут проблемы, нажмите «Самопроверка». Для неё сеть не нужна.";status.AutoSize=true;status.MaximumSize=new Size(715,0);status.Margin=new Padding(3,5,3,7);layout.Controls.Add(status);
             resultBox.ReadOnly=true;resultBox.Dock=DockStyle.Fill;resultBox.Text="Здесь появится путь к готовой папке.";layout.Controls.Add(resultBox);
             var links=new FlowLayoutPanel { AutoSize=true,Dock=DockStyle.Fill,WrapContents=true };
             foreach (Button b in new[]{open,copy,site,log}) { b.AutoSize=true;b.Padding=new Padding(3);b.Enabled=false;links.Controls.Add(b); }
@@ -311,7 +404,7 @@ namespace AlenaTTN {
         }
         void Choose() {
             using(var dlg=new FolderBrowserDialog {Description="Выберите общую папку с ТТН, включая сетевую",ShowNewFolderButton=false}) {
-                if (Directory.Exists(path.Text)) dlg.SelectedPath=path.Text;
+                if (path.Text.Length>0 && !path.Text.EndsWith(".lnk",StringComparison.OrdinalIgnoreCase) && Directory.Exists(path.Text)) dlg.SelectedPath=path.Text;
                 if(dlg.ShowDialog(this)==DialogResult.OK) path.Text=dlg.SelectedPath;
             }
         }
@@ -320,7 +413,7 @@ namespace AlenaTTN {
             string source=path.Text.Trim().Trim('"');
             if (source.Length==0) {MessageBox.Show("Укажите папку с ТТН.");return;}
             busy=true;stop=false;result=null;
-            path.Enabled=choose.Enabled=build.Enabled=false;cancel.Enabled=true;
+            path.Enabled=choose.Enabled=shortcut.Enabled=check.Enabled=build.Enabled=false;cancel.Enabled=true;
             open.Enabled=copy.Enabled=site.Enabled=log.Enabled=false;
             resultBox.Text=""; status.Text="Ищу шаблоны и цели ярлыков…";
             var thread=new Thread(()=>{
@@ -332,15 +425,20 @@ namespace AlenaTTN {
             thread.IsBackground=true;thread.SetApartmentState(ApartmentState.STA);thread.Start();
         }
         void Finish(Result r,Exception ex) {
-            busy=false;path.Enabled=choose.Enabled=build.Enabled=true;cancel.Enabled=false;
+            busy=false;path.Enabled=choose.Enabled=shortcut.Enabled=check.Enabled=build.Enabled=true;cancel.Enabled=false;
             result=r;
             if(ex!=null) {
                 status.Text=ex is OperationCanceledException?"Остановлено. Подготовьте папку снова.":"Не удалось подготовить папку: "+ex.Message;
                 return;
             }
             log.Enabled=true;
-            status.Text="Готовых Excel: "+r.Copied+" | Через ярлыки: "+r.Linked+" | Проблемы: "+r.Errors+(r.Errors>0?". Откройте отчёт, если ожидали больше файлов.":"");
-            if(r.Copied==0) {resultBox.Text="Нет доступных XLS/XLSX. Проверьте отчёт и доступ к сети.";return;}
+            status.Text="Готовых Excel: "+r.Copied+" | Ярлыков: "+r.Links+" | Excel через ярлыки: "+r.Linked+" | Проблемы: "+r.Errors+(r.Errors>0?". Откройте отчёт, если ожидали больше файлов.":"");
+            if(r.Copied==0) {
+                resultBox.Text="Откройте «Отчёт» для подробностей.";
+                if (r.Links>0) status.Text="Ярлыков: "+r.Links+". Нет доступных Excel. Проверьте, открывается ли один из ярлыков на этом ПК. Если нет, нужен исходный файл или доступ к его папке.";
+                else status.Text="Нет доступных XLS/XLSX. Убедитесь, что выбрана папка с Excel, и откройте отчёт.";
+                return;
+            }
             resultBox.Text=r.Folder;open.Enabled=copy.Enabled=site.Enabled=true;
         }
     }

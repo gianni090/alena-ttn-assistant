@@ -10,8 +10,10 @@ import uuid
 import streamlit as st
 from catalog import MAX_FILE_BYTES, from_manifest, verify_manifest_upload
 
+PICKER_RELEASE = "0.16.2"
+
 picker = st.components.v2.component(
-    "ttn_folder_picker",
+    "ttn_folder_picker_v2",
     html='<div class="folder"><input type="file" webkitdirectory multiple hidden><button type="button">Выбрать папку с ТТН</button><output aria-live="polite"></output></div>',
     css="""
     .folder {display:flex;align-items:center;gap:12px;flex-wrap:wrap;font-family:inherit}
@@ -56,7 +58,7 @@ def cache_book(books, key, data, active=None):
 
 
 def clear_folder():
-    for k in ("folder_index","folder_request","folder_books","folder_error","folder_preview","folder_active"):
+    for k in ("folder_index","folder_links","folder_request","folder_books","folder_error","folder_preview","folder_active"):
         st.session_state.pop(k,None)
 
 
@@ -75,6 +77,7 @@ def select_folder():
             token=uuid.UUID(event["generation"]).hex
             raw=json.dumps(dict(schema="alena-ttn-catalog-v1",files=event["files"]),ensure_ascii=False,separators=(",",":")).encode()
             entries=from_manifest(raw)
+            state.folder_links=max(0,int(event.get("links",0)))
             state.folder_index=(str(uuid.UUID(token)),entries,int(event.get("skipped",0)))
         except (ValueError,TypeError,KeyError,AttributeError) as exc:
             state.folder_error=f"Не удалось прочитать список. Выберите папку повторно. {exc}"
@@ -99,6 +102,8 @@ def select_folder():
             st.rerun()
     if previous:
         _,entries,skipped=previous
+        if state.get("folder_links"):
+            st.warning(f"В поиск не попали ярлыки Windows ({state.folder_links}). Чтобы добавить их, откройте «Помощник Windows» ниже и подготовьте папку с копиями.")
         if skipped:
             st.warning(f"Пропущено файлов с нулевым размером, размером более 16 МБ или слишком длинным путём — {skipped}.")
         return entries
