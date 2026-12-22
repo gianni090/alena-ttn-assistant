@@ -61,6 +61,7 @@ namespace AlenaTTN {
                 var link=(IShellLinkW)obj;
                 var seen=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 Exception issue=null;
+                string location="";
                 // Ask the Shell for its current file-system path first. A stored
                 // raw path can refer to a drive which no longer exists.
                 foreach(uint flags in new uint[]{0,4}) {
@@ -72,12 +73,15 @@ namespace AlenaTTN {
                         if (!Path.IsPathRooted(target)) target=Path.Combine(Path.GetDirectoryName(path),target);
                         target=Path.GetFullPath(target);
                         if (!seen.Add(target)) continue;
+                        location=target.StartsWith(@"\\") ?
+                            "Сетевой путь. Проверьте подключение к сети компании и доступ к папке." :
+                            "Путь через диск "+Path.GetPathRoot(target)+". Если ярлык перенесён с другого ПК, попросите прислать сам Excel.";
                         File.GetAttributes(target);
                         return target;
                     } catch(UnauthorizedAccessException) { throw; }
                       catch(Exception ex) { issue=ex; }
                 }
-                throw new IOException("Цель ярлыка недоступна. Откройте её в Проводнике и проверьте доступ к сети. "+
+                throw new IOException("Цель ярлыка недоступна. "+location+" "+
                     (issue==null ? "Windows не вернула путь к файлу или папке." : issue.Message));
             } finally { Marshal.FinalReleaseComObject(obj); }
         }
@@ -118,6 +122,7 @@ namespace AlenaTTN {
             string n = Path.GetFileNameWithoutExtension(path).TrimEnd(' ','.');
             foreach (string suffix in new[]{" - ярлык", " - shortcut"})
                 if (n.EndsWith(suffix, StringComparison.OrdinalIgnoreCase)) n = n.Substring(0, n.Length - suffix.Length);
+            n=n.TrimEnd(' ','.');
             return String.IsNullOrWhiteSpace(n) || Ignore(n) ? "ТТН" : n;
         }
         void Check() {
@@ -304,7 +309,7 @@ namespace AlenaTTN {
     internal static class LocalCheck {
         // Test a real Shell shortcut on this PC without needing the company share.
         public static void Run(string sample, string temp) {
-            if (!File.Exists(sample)) throw new IOException("Распакуйте ZIP полностью. Нужен файл Проверка.xlsx рядом с программой.");
+            if (!File.Exists(sample)) throw new IOException("Распакуйте ZIP полностью. Нужен файл Проверка.dat рядом с программой.");
             string work=Path.Combine(temp,"TTN-check-"+Guid.NewGuid().ToString("N").Substring(0,10));
             string input=Path.Combine(work,"РКХП");
             string shortcut=Path.Combine(work,"Общие ТТН.lnk");
@@ -375,7 +380,7 @@ namespace AlenaTTN {
             check.Text="Самопроверка";check.AutoSize=true;check.Click+=(s,e)=>{
                 if(busy) return;
                 try {
-                    LocalCheck.Run(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"Проверка.xlsx"),Output);
+                    LocalCheck.Run(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"Проверка.dat"),Output);
                     status.Text="Самопроверка пройдена. Локальный ярлык и копия Excel работают. Теперь выберите рабочую папку или ярлык.";
                 } catch(Exception ex) { status.Text="Самопроверка не прошла. "+ex.Message; }
             };
@@ -428,7 +433,12 @@ namespace AlenaTTN {
             }
             log.Enabled=true;
             status.Text="Готовых Excel: "+r.Copied+" | Ярлыков: "+r.Links+" | Excel через ярлыки: "+r.Linked+" | Проблемы: "+r.Errors+(r.Errors>0?". Откройте отчёт, если ожидали больше файлов.":"");
-            if(r.Copied==0) {resultBox.Text="Нет доступных XLS/XLSX. Проверьте отчёт и доступ к сети.";return;}
+            if(r.Copied==0) {
+                resultBox.Text="Откройте «Отчёт» для подробностей.";
+                if (r.Links>0) status.Text="Ярлыков: "+r.Links+". Нет доступных Excel. Проверьте, открывается ли один из ярлыков на этом ПК. Если нет, нужен исходный файл или доступ к его папке.";
+                else status.Text="Нет доступных XLS/XLSX. Убедитесь, что выбрана папка с Excel, и откройте отчёт.";
+                return;
+            }
             resultBox.Text=r.Folder;open.Enabled=copy.Enabled=site.Enabled=true;
         }
     }

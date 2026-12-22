@@ -84,6 +84,23 @@ static class TestHelper {
             Check(unsupportedRejected,"Non-workbook root was accepted");
             LocalCheck.Run(Path.GetFullPath(@"demo_forms\provoz.xlsx"),basePath);
             Console.WriteLine("PASS: offline self-test with real XLSX, unsupported and missing targets.");
+            // Simulate a laptop folder of shortcuts to actual workbooks plus a stale shortcut.
+            string laptop=Path.Combine(basePath,"ТТН на ноутбуке");
+            Directory.CreateDirectory(laptop);
+            string sample=Path.GetFullPath(@"demo_forms\provoz.xlsx");
+            for(int i=1;i<=25;i++) {
+                string original=Path.Combine(desktopTarget,"Книга "+i+".xlsx");
+                File.Copy(sample,original);
+                Link(Path.Combine(laptop,"РКХП "+i+".xlsx - Ярлык.lnk"),original);
+            }
+            Link(Path.Combine(laptop,"Из мессенджера.lnk"),missing);
+            var batch=new Builder(laptop,output,s=>{},()=>false).Run();
+            Check(batch.Links==26 && batch.Copied==25 && batch.Linked==25 && batch.Errors==1,"Unexpected laptop folder counts");
+            Check(File.ReadAllText(batch.Report).Contains("Из мессенджера.lnk"),"Missing target not reported");
+            for(int i=1;i<=25;i++) {
+                Check(Convert.ToBase64String(File.ReadAllBytes(Path.Combine(batch.Folder,"РКХП "+i+".xlsx")))==Convert.ToBase64String(File.ReadAllBytes(sample)),"Content changed in laptop batch");
+            }
+            Console.WriteLine("PASS: laptop folder, 25 of 25 real XLSX copies identical, one dead link reported.");
             using(var form=new MainWindow()) {
                 form.Show();
                 System.Windows.Forms.Application.DoEvents();
