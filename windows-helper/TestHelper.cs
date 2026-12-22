@@ -52,6 +52,22 @@ static class TestHelper {
             bool stopped=false;
             try { new Builder(input,output,s=>{},()=>true).Run(); } catch(OperationCanceledException) { stopped=true; }
             Check(stopped,"Cancellation failed");
+            // The desktop shortcut itself is the input, outside the folder.
+            string desktopTarget=Path.Combine(basePath,"Сетевой раздел");
+            Directory.CreateDirectory(desktopTarget);
+            File.Copy(ext,Path.Combine(desktopTarget,"ПРОВОЗ.xls"));
+            string desktop=Path.Combine(basePath,"Общие ТТН - ярлык.lnk");
+            Link(desktop,desktopTarget);
+            var direct=new Builder("\""+desktop+"\"",output,s=>{},()=>false).Run();
+            Check(direct.Copied==1 && direct.Linked==1 && direct.Links==1,"Desktop folder shortcut as input");
+            Check(File.Exists(Path.Combine(direct.Folder,"ПРОВОЗ.xls")),"Desktop shortcut content");
+            Console.WriteLine("PASS: desktop shortcut directly as root.");
+            string single=Path.Combine(basePath,"Единственная ТТН.lnk");
+            Link(single,ext);
+            var viaFile=new Builder(single,output,s=>{},()=>false).Run();
+            Check(viaFile.Copied==1 && viaFile.Linked==1 && viaFile.Links==1,"Direct XLS shortcut");
+            Check(File.Exists(Path.Combine(viaFile.Folder,"Единственная ТТН.xls")),"Direct shortcut alias");
+            Console.WriteLine("PASS: single workbook shortcut directly as root.");
             Console.WriteLine("PASS: real Windows shortcuts, directory links, cyclic links, broken links, duplicate names, originals, cancellation.");
         } finally { Directory.Delete(basePath,true); }
     }
