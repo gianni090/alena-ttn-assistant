@@ -87,9 +87,11 @@ static class TestHelper {
             // Simulate a laptop folder of shortcuts to actual workbooks plus a stale shortcut.
             string laptop=Path.Combine(basePath,"ТТН на ноутбуке");
             Directory.CreateDirectory(laptop);
+            string laptopBooks=Path.Combine(basePath,"Книги на ноутбуке");
+            Directory.CreateDirectory(laptopBooks);
             string sample=Path.GetFullPath(@"demo_forms\provoz.xlsx");
             for(int i=1;i<=25;i++) {
-                string original=Path.Combine(desktopTarget,"Книга "+i+".xlsx");
+                string original=Path.Combine(laptopBooks,"Книга "+i+".xlsx");
                 File.Copy(sample,original);
                 Link(Path.Combine(laptop,"РКХП "+i+".xlsx - Ярлык.lnk"),original);
             }
