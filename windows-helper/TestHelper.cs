@@ -17,12 +17,13 @@ static class TestHelper {
     }
     // Reproduce an exported shortcut with a stale profile path and an intact
     // relative path. The workbook is outside the directory being scanned.
-    static void Portable(string dest,string old,string relative,bool directory) {
+    static void Portable(string dest,string old,string relative,bool directory,string description=null) {
         using(var w=new BinaryWriter(File.Create(dest))) {
             w.Write(76);
             w.Write(new Guid("00021401-0000-0000-C000-000000000046").ToByteArray());
-            w.Write(0x02000288); w.Write(directory?16:32);
+            w.Write(description==null?0x02000288:0x0200028c); w.Write(directory?16:32);
             w.Write(new byte[32]); w.Write(1); w.Write(new byte[12]);
+            if(description!=null) {w.Write((ushort)description.Length); w.Write(System.Text.Encoding.Unicode.GetBytes(description));}
             w.Write((ushort)relative.Length); w.Write(System.Text.Encoding.Unicode.GetBytes(relative));
             w.Write(788); w.Write(0xA0000001u);
             byte[] narrow=new byte[260],wide=new byte[520];
@@ -93,6 +94,31 @@ static class TestHelper {
         File.WriteAllBytes(bad,new byte[]{1,2});
         Check(SavedPath.Local(bad,missing)==null,"Truncated link accepted");
         Console.WriteLine("PASS: missing sources, standalone diagnostics, approved same-directory mapping, lookalikes rejected, originals preferred, private summary.");
+    }
+    static void ShortcutsOnly(string temp,string output,string sample) {
+        string root=Path.Combine(temp,"Новая папка с пробелами");
+        string data=Path.Combine(root,".data");
+        string view=Path.Combine(root,"Только ярлыки");
+        Directory.CreateDirectory(data);Directory.CreateDirectory(view);
+        for(int i=1;i<=12;i++) {
+            string key=i.ToString("00")+(i==1?".xls":".xlsx");
+            File.Copy(sample,Path.Combine(data,key));
+            string label="Образец ТТН № "+i.ToString()+" - Ярлык.lnk";
+            Portable(Path.Combine(view,label),@"%USERPROFILE%\Downloads\TTN_Demo_12\.data\"+key,@"..\.data\"+key,false,
+                "ТТН | Учебный ярлык на исходный бланк. Только для проверки Windows Helper 1.2.");
+        }
+        foreach(string selection in new string[]{view,root}) {
+            var r=new Builder(selection,output,s=>{},()=>false).Run();
+            Check(r.Links==12 && r.Copied==12 && r.Linked==12 && r.Errors==0,"Shortcuts-only folder counts: "+r.Summary());
+            Check(Directory.GetFiles(r.Folder,"*.lnk",SearchOption.AllDirectories).Length==0,"Shortcut leak");
+            foreach(string file in Directory.GetFiles(r.Folder,"*",SearchOption.AllDirectories))
+                Check(Convert.ToBase64String(File.ReadAllBytes(file))==Convert.ToBase64String(File.ReadAllBytes(sample)),"Shortcut copy bytes changed");
+            Console.WriteLine("PASS: "+Path.GetFileName(selection)+" links=12, copies via links=12, issues=0; matching content.");
+        }
+        Directory.Delete(data,true);
+        var gone=new Builder(view,output,s=>{},()=>false).Run();
+        Check(gone.Copied==0 && gone.Errors==12 && gone.Folder==null && gone.FirstMissing!=null,"Missing original was counted");
+        Console.WriteLine("PASS: remove all originals: no ready folder, 12 unavailable links.");
     }
     [STAThread] public static void Main() {
         string basePath=Path.Combine(Path.GetTempPath(),"TTN-test-"+Guid.NewGuid().ToString("N").Substring(0,8));
@@ -184,6 +210,7 @@ static class TestHelper {
             Console.WriteLine("PASS: laptop folder, 25 of 25 real XLSX copies identical, one dead link reported.");
             Relocated(basePath,output,sample);
             Unavailable(basePath,output,sample);
+            ShortcutsOnly(basePath,output,sample);
             using(var form=new MainWindow()) {
                 form.Show();
                 System.Windows.Forms.Application.DoEvents();
@@ -206,6 +233,17 @@ static class TestHelper {
                 var result=(Result)typeof(MainWindow).GetField("result",flags).GetValue(form);
                 Check(result.Linked==1 && result.Copied==1 && File.Exists(Path.Combine(result.Folder,"ПРОВОЗ.xls")),"UI result failed");
                 Console.WriteLine("PASS: Windows Forms launch, drag input, background preparation, copy ready.");
+                var summary=(System.Windows.Forms.Button)typeof(MainWindow).GetField("summary",flags).GetValue(form);
+                var locate=(System.Windows.Forms.Button)typeof(MainWindow).GetField("locate",flags).GetValue(form);
+                Check(summary.Visible && summary.Enabled && !locate.Enabled,"Unexpected controls for valid target");
+                box.Text=Path.Combine(input,"Нет файла.lnk");
+                button.PerformClick();
+                until=DateTime.UtcNow.AddSeconds(12);
+                while(!button.Enabled && DateTime.UtcNow<until) {
+                    System.Windows.Forms.Application.DoEvents(); System.Threading.Thread.Sleep(25);
+                }
+                Check(locate.Enabled && summary.Enabled && !copy.Enabled,"Missing standalone target: controls incorrect");
+                Console.WriteLine("PASS: standalone broken link offers a folder selection and diagnostic summary, no stale copy.");
                 form.Close();
             }
             Console.WriteLine("PASS: real Windows shortcuts, directory links, cyclic links, broken links, duplicate names, originals, cancellation.");
