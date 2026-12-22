@@ -65,9 +65,10 @@ KNOWN = {
     ("стр1", "BT3"): ("document_number", "Номер ТТН"),
 }
 PHONE_CELLS = {("стр1", "N6"), ("стр1", "O13"), ("стр1", "L15")}
-PHONE = re.compile(r"(?<!\d)(?:\+7|8)(?:[ \t().-]*\d){10}(?![ \t().-]*\d)")
+PHONE = re.compile(r"(?<!\d)(?:\+7|8)(?:[ \t\u00a0\u202f().\-\u2010-\u2014]*\d){10}(?![ \t\u00a0\u202f().\-\u2010-\u2014]*\d)")
+_PHONE_LABEL = re.compile(r"(?<!\w)(?:телефон(?:\s+менеджера)?|тел\.?|моб\.?|т\.)\s*[:=№.]?\s*$", re.IGNORECASE)
 MAX_BYTES = 16 * 1024 * 1024
-FIELD_MAP_RELEASE = '0.16'
+FIELD_MAP_RELEASE = '0.16.1'
 
 
 def _text(value: Any) -> str:
@@ -232,6 +233,30 @@ def _grid_data(name: str, data: bytes) -> list[_Grid]:
     return grids
 
 
+# Require whole semantic captions, not arbitrary substrings: e.g. "Организация-владелец
+# автотранспорта" must never be treated as the shipper organization caption.
+_CAPTION_ALIASES = {
+    "B6": {"организация"},
+    "CP6": {"по окпо", "код по окпо", "окпо", "код окпо"},
+    "B18": {"погрузки", "пункт погрузки"},
+    "B24": {"разгрузки", "пункт разгрузки"},
+    "B56": {"отпуск разрешил", "разрешил отпуск"},
+    "A27": {"прочие сведения", "прочие сведения заполняется организацией владельцем автотранспорта"},
+    "BS3": {"товарно транспортная накладная", "товарно транспортная накладная зерно"},
+}
+
+def _captions_agree(grid: _Grid, anchors: dict, offset: tuple[int, int]) -> bool:
+    def label(addr):
+        return _norm_label(grid.values.get(_shift(addr, offset), ""))
+    for addr, token in anchors.items():
+        if anchors is FRONT_ANCHORS and addr in ("B15", "B16"):
+            if (label("B15") + label("B16")).replace(" ", "") != "грузоотправитель":
+                return False
+        elif label(addr) not in _CAPTION_ALIASES.get(addr, {token}):
+            return False
+    return True
+
+
 def _layouts(grids: list[_Grid], anchors: dict, ranges: dict):
     # A match is accepted only if all captions and all target regions match
     # geometrically. Never infer a field solely by its old value or its color.
@@ -243,8 +268,7 @@ def _layouts(grids: list[_Grid], anchors: dict, ranges: dict):
             if label not in _norm_label(value):
                 continue
             offset = (r-fr,c-fc)
-            if not all(token in _norm_label(grid.values.get(_shift(addr,offset),""))
-                       for addr, token in anchors.items()):
+            if not _captions_agree(grid, anchors, offset):
                 continue
             if not all(rc not in grid.blocked and grid.merges.get(rc,(0,0))[0] >= h
                        and grid.merges.get(rc,(0,0))[1] >= w
@@ -292,7 +316,8 @@ def inspect_template(name: str, data: bytes, variant_override: str | None = None
             add_target("document_number","Номер ТТН",target(front,"BT3"))
             phones = [target(front,a,"phone") for a in ("N6","O13","L15")]
             matches = [list(PHONE.finditer(t.original)) for t in phones]
-            digits = [re.sub(r"\D","",m[0].group())[-10:] for m in matches if len(m)==1]
+            digits = [re.sub(r"\D","",m[0].group())[-10:] for t,m in zip(phones,matches)
+                      if len(m)==1 and _PHONE_LABEL.search(t.original[:m[0].start()])]
             # An uncolored number is not necessarily the manager's number.
             # Only the confirmed identical number in these three roles is
             # offered, never other numbers in the workbook.
@@ -300,7 +325,7 @@ def inspect_template(name: str, data: bytes, variant_override: str | None = None
                 for t in phones:
                     add_target("manager_phone","Телефон менеджера (проверьте принадлежность)",t)
             else:
-                warnings.append("В трёх проверенных полях нет одного и того же телефона. "
+                warnings.append("В трёх проверенных полях нет одного и того же явно обозначенного телефона. "
                                 "Телефоны не будут изменены автоматически; при необходимости укажите их вручную.")
     else:
         # Keep compatibility with explicitly marked demonstration/legacy files.
@@ -337,6 +362,7 @@ def manual_candidates(template: Template) -> list[Target]:
     """Existing populated cells and empty merged anchors; no formulas or labels."""
     choices = []
     labels = set(FRONT_ANCHORS.values()) | set(BACK_ANCHORS.values())
+    labels |= {v for variants in _CAPTION_ALIASES.values() for v in variants} | {"грузоотправитель"}
     labels |= {"водитель","марка автомобиля","государственный номерной знак",
                "заказчик","плательщик","должность","подпись","расшифровка подписи"}
     occupied = {(t.sheet,t.address) for f in template.fields for t in f.targets}

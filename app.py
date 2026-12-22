@@ -19,11 +19,11 @@ try:
     import ttn
     import ai
     # Hot deployments must not use a previous color-only field parser.
-    for module, attribute in ((ttn,"FIELD_MAP_RELEASE"),(ai,"FIELD_RULES_RELEASE")):
-        if getattr(module,attribute,None)!="0.16":
+    for module, attribute, release in ((ttn,"FIELD_MAP_RELEASE","0.16.1"),(ai,"FIELD_RULES_RELEASE","0.16")):
+        if getattr(module,attribute,None)!=release:
             importlib.invalidate_caches()
             importlib.reload(module)
-        if getattr(module,attribute,None)!="0.16":
+        if getattr(module,attribute,None)!=release:
             raise ImportError("Обновление распознавания полей ещё не завершено.")
     from ai import PROVIDERS, extract, check_connection
     from ttn import generate, inspect_template, validate, format_field_value, manual_candidates, add_manual_fields, MANUAL_ROLES
@@ -94,7 +94,7 @@ access_id = access_version(access_password)
 if st.session_state.get("access_verified") != access_id:
     with st.container(border=True, key="login_card"):
         st.title("Рабочий помощник Алёны")
-        st.caption("Вход в рабочее пространство подготовки ТТН · каталог 0.16")
+        st.caption("Вход в рабочее пространство подготовки ТТН · каталог 0.16.1")
         with st.form("login", clear_on_submit=True, border=False):
             entered = st.text_input("Пароль доступа", type="password")
             submit = st.form_submit_button("Войти", type="primary", width="stretch")
@@ -109,7 +109,7 @@ if st.session_state.get("access_verified") != access_id:
 
 with st.sidebar:
     st.markdown("## ТТН-помощник")
-    st.caption("Рабочий каталог Алёны · 0.16")
+    st.caption("Рабочий каталог Алёны · 0.16.1")
     st.divider()
     with st.expander("Настройки ИИ"):
         provider = st.selectbox("Режим", ["Без ИИ"] + list(PROVIDERS))
@@ -825,7 +825,7 @@ if errors:
 else:
     st.success("Все выбранные поля заполнены или подтверждены.")
 st.caption("Ячейки, не включённые в подтверждённый список, не изменяются. Данные водителя оставьте без изменений. В пилоте скачивание формирует .xlsx.")
-fingerprint = hashlib.sha256(json.dumps(["0.16", prefix, values, sorted(keep)], ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+fingerprint = hashlib.sha256(json.dumps(["0.16.1", prefix, values, sorted(keep)], ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 confirmed = st.checkbox("Проверила маршрут, реквизиты, новые значения и исходные поля, оставленные без изменений.",
                         key=f"confirmed_{prefix}_{fingerprint}")
 if st.button("Сформировать ТТН", type="primary", disabled=bool(errors) or not confirmed, width="stretch"):
