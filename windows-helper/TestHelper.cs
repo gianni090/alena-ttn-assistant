@@ -7,17 +7,13 @@ using AlenaTTN;
 static class TestHelper {
     static void Check(bool ok,string text) { if(!ok) throw new Exception(text); }
     static void Link(string path,string target) {
-        object w=null, l=null;
+        Console.WriteLine("Create .lnk: "+Path.GetFileName(path));
+        var obj=new ShellLink();
         try {
-            var t=Type.GetTypeFromProgID("WScript.Shell",true);
-            w=Activator.CreateInstance(t);
-            l=t.InvokeMember("CreateShortcut",BindingFlags.InvokeMethod,null,w,new object[]{path});
-            l.GetType().InvokeMember("TargetPath",BindingFlags.SetProperty,null,l,new object[]{target});
-            l.GetType().InvokeMember("Save",BindingFlags.InvokeMethod,null,l,null);
-        } finally {
-            if(l!=null) Marshal.FinalReleaseComObject(l);
-            if(w!=null) Marshal.FinalReleaseComObject(w);
-        }
+            ((IShellLinkW)obj).SetPath(target);
+            ((System.Runtime.InteropServices.ComTypes.IPersistFile)obj).Save(path,true);
+            Check(File.Exists(path),"Unable to create test shortcut");
+        } finally { Marshal.FinalReleaseComObject(obj); }
     }
     [STAThread] public static void Main() {
         string basePath=Path.Combine(Path.GetTempPath(),"TTN-test-"+Guid.NewGuid().ToString("N").Substring(0,8));
@@ -33,7 +29,10 @@ static class TestHelper {
             Link(Path.Combine(input,"Рудов ПРОВОЗ.lnk"),ext);
             Link(Path.Combine(input,"РКХП.lnk"),originals);
             Link(Path.Combine(originals,"Цикл.lnk"),input);
-            Link(Path.Combine(input,"Нет файла.lnk"),Path.Combine(originals,"Missing.xls"));
+            string missing=Path.Combine(originals,"Missing.xls");
+            File.WriteAllBytes(missing,new byte[]{10});
+            Link(Path.Combine(input,"Нет файла.lnk"),missing);
+            File.Delete(missing);
             Link(Path.Combine(input,"Деметра ПРОВОЗ.xlsx.lnk"),Path.Combine(originals,"Декларация.xlsx"));
             File.WriteAllBytes(Path.Combine(input,"~$temp.xlsx"),new byte[]{1});
             File.WriteAllBytes(Path.Combine(input,"Пустой.xlsx"),new byte[0]);
