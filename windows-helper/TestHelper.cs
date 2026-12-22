@@ -15,6 +15,46 @@ static class TestHelper {
             Check(File.Exists(path),"Unable to create test shortcut");
         } finally { Marshal.FinalReleaseComObject(obj); }
     }
+    // Reproduce an exported shortcut with a stale profile path and an intact
+    // relative path. The workbook is outside the directory being scanned.
+    static void Portable(string dest,string old,string relative,bool directory) {
+        using(var w=new BinaryWriter(File.Create(dest))) {
+            w.Write(76);
+            w.Write(new Guid("00021401-0000-0000-C000-000000000046").ToByteArray());
+            w.Write(0x02000288); w.Write(directory?16:32);
+            w.Write(new byte[32]); w.Write(1); w.Write(new byte[12]);
+            w.Write((ushort)relative.Length); w.Write(System.Text.Encoding.Unicode.GetBytes(relative));
+            w.Write(788); w.Write(0xA0000001u);
+            byte[] narrow=new byte[260],wide=new byte[520];
+            System.Text.Encoding.ASCII.GetBytes(old).CopyTo(narrow,0);
+            System.Text.Encoding.Unicode.GetBytes(old).CopyTo(wide,0);
+            w.Write(narrow); w.Write(wide); w.Write(0);
+        }
+    }
+    static void Relocated(string temp,string output,string sample) {
+        string key="Pack-"+Guid.NewGuid().ToString("N").Substring(0,8);
+        string moved=Path.Combine(temp,"Загрузки",key);
+        string folder=Path.Combine(moved,"Ярлыки"), data=Path.Combine(moved,"Books");
+        Directory.CreateDirectory(folder);Directory.CreateDirectory(data);
+        string real=Path.Combine(data,"Order.xlsx");
+        File.Copy(sample,real);
+        string entry=Path.Combine(folder,"Поставка - Ярлык.lnk");
+        string stale=@"%USERPROFILE%\"+key+@"\Books\Order.xlsx";
+        Portable(entry,stale,@"..\Books\Order.xlsx",false);
+        var original=File.ReadAllBytes(entry);
+        var batch=new Builder(folder,output,s=>{},()=>false).Run();
+        Console.WriteLine("Moved set: linked="+batch.Linked+", errors="+batch.Errors);
+        Check(batch.Linked==1 && batch.Copied==1 && batch.Errors==0,"Moved workbook with a valid saved relative path was missed");
+        Check(Convert.ToBase64String(File.ReadAllBytes(Path.Combine(batch.Folder,"Поставка.xlsx")))==Convert.ToBase64String(File.ReadAllBytes(sample)),"Relocated content changed");
+        Check(Convert.ToBase64String(original)==Convert.ToBase64String(File.ReadAllBytes(entry)),"Shortcut was rewritten");
+        var one=new Builder(entry,output,s=>{},()=>false).Run();
+        Check(one.Copied==1 && one.Linked==1,"Single relocated shortcut");
+        string directoryLink=Path.Combine(moved,"Общая папка.lnk");
+        Portable(directoryLink,@"%USERPROFILE%\"+key+@"\Books",@".\Books",true);
+        var dir=new Builder(directoryLink,output,s=>{},()=>false).Run();
+        Check(dir.Copied==1 && dir.Linked==1,"Relocated directory shortcut");
+        Console.WriteLine("PASS: relocated file, standalone link, directory link, original bytes.");
+    }
     [STAThread] public static void Main() {
         string basePath=Path.Combine(Path.GetTempPath(),"TTN-test-"+Guid.NewGuid().ToString("N").Substring(0,8));
         string input=Path.Combine(basePath,"Общие ТТН"), originals=Path.Combine(basePath,"Оригиналы");
@@ -103,6 +143,7 @@ static class TestHelper {
                 Check(Convert.ToBase64String(File.ReadAllBytes(Path.Combine(batch.Folder,"РКХП "+i+".xlsx")))==Convert.ToBase64String(File.ReadAllBytes(sample)),"Content changed in laptop batch");
             }
             Console.WriteLine("PASS: laptop folder, 25 of 25 real XLSX copies identical, one dead link reported.");
+            Relocated(basePath,output,sample);
             using(var form=new MainWindow()) {
                 form.Show();
                 System.Windows.Forms.Application.DoEvents();
